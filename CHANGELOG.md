@@ -2,6 +2,10 @@
 
 Los cambios de cada versión de `rayacash` publicada en [npm](https://www.npmjs.com/package/rayacash). Sigue [semver](https://semver.org/lang/es/): los cambios incompatibles solo llegan en una versión mayor (`2.0.0`), y los anotamos acá.
 
+## 1.5.1
+
+Docs: la documentación de los merchants dice que el descriptor lo verificamos nosotros. El mensaje de `DESCRIPTOR_REJECTED` es ahora «No aceptamos ese descriptor. Probá con otro.». Sin cambios de código ni de contrato.
+
 ## 1.5.0
 
 Merchants: cobrá en nombre de las empresas (o las personas) que son tus clientes. Das de alta cada una con su nombre, su descriptor y su CUIT o CUIL, y el CVU de cada pago que creás con `merchant` sale a nombre de su descriptor, que es lo que ve quien paga; la plata se acredita en tu cuenta, como cualquier pago. Están en piloto: si tu cuenta todavía no los tiene, la API responde `API_NOT_ENABLED`.

@@ -2,12 +2,12 @@
 // Cobrar en nombre de un merchant (una empresa o una persona que es tu cliente): sin argumentos,
 // lista tus merchants activos; con un nombre, un descriptor y un CUIT o CUIL, crea un merchant; con
 // el id de un merchant, crea un pago a su nombre. El CVU del pago sale a nombre del descriptor y la
-// plata se acredita en tu cuenta. Los merchants están en piloto: si tu cuenta todavía no los tiene,
+// plata se acredita en tu cuenta. Si tu cuenta todavía no tiene los merchants habilitados,
 // la API responde API_NOT_ENABLED.
 //
 // ATENCIÓN: con un nombre, un descriptor y un CUIT o CUIL, este script da de alta un merchant de
-// verdad (verificamos el descriptor con el banco); con el id de un merchant, crea un pago, que
-// reserva un CVU hasta que vence.
+// verdad (verificamos el descriptor); con el id de un merchant, crea un pago, que reserva un CVU
+// hasta que vence.
 //
 //   RAYA_SECRET_KEY=raya_sk_live_… node examples/cobrar-a-nombre-de-un-merchant.mjs
 //   RAYA_SECRET_KEY=raya_sk_live_… node examples/cobrar-a-nombre-de-un-merchant.mjs <nombre> <descriptor> <cuit>
@@ -27,7 +27,7 @@ if (!first) {
   }
 } else if (descriptor && taxId && rest.length === 0) {
   // En tu sistema: generá la clave y guardala con el alta ANTES de llamar, y reusala si
-  // reintentás. Verificar el descriptor con el banco puede tardar hasta 45 s.
+  // reintentás. Verificar el descriptor puede tardar hasta 45 s.
   try {
     const merchant = await client.payments.merchants.create(
       { name: first, descriptor, tax_id: taxId }, // el CUIT o CUIL va como texto, sin guiones
@@ -37,10 +37,12 @@ if (!first) {
     console.log("Después, corré este script con su id para cobrar en su nombre.");
   } catch (error) {
     if (error instanceof UnprocessableEntityError && error.code === "DESCRIPTOR_REJECTED") {
-      console.log("El banco no aceptó ese descriptor: probá con otro.");
+      console.log("No aceptamos ese descriptor. Probá con otro.");
     } else if (error instanceof APIError && error.code === "BANK_UNAVAILABLE") {
       // No se creó nada y el SDK no reintenta solo: error.retryAfter dice cuándo probar de nuevo.
-      console.log(`El banco no respondió: probá de nuevo en ${error.retryAfter ?? 120} s.`);
+      console.log(
+        `No pudimos verificar el descriptor: probá de nuevo en ${error.retryAfter ?? 120} s.`,
+      );
     } else {
       throw error;
     }

@@ -36,8 +36,8 @@ export class Merchant extends RayaObject {
   /** El nombre que le diste: es para vos (quien paga ve el `descriptor`). */
   declare name: string;
   /**
-   * El titular del CVU de cada pago con este merchant, como lo registró el banco: hasta 40
-   * caracteres, en mayúsculas y sin tildes. Es lo que ve quien paga.
+   * El titular del CVU de cada pago con este merchant, como lo guardamos: hasta 40 caracteres, en
+   * mayúsculas y sin tildes. Es lo que ve quien paga.
    */
   declare descriptor: string;
   /** Su CUIT o CUIL: 11 dígitos, sin guiones. Puede ser un dato personal: no lo escribas en logs. */

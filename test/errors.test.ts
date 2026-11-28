@@ -360,7 +360,7 @@ const MERCHANT_ERRORS: Array<
     "DESCRIPTOR_REJECTED",
     422,
     UnprocessableEntityError,
-    "El banco no aceptó el descriptor. Probá con otro.",
+    "No aceptamos ese descriptor. Probá con otro.",
     { field: "descriptor" },
   ],
 ];

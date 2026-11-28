@@ -14,7 +14,7 @@ export interface MerchantCreateParams {
    * El nombre que ve quien paga, en su banco o billetera y en la página de pago: el titular del CVU
    * de cada pago con este merchant. De 3 a 40 caracteres (letras, números, espacios y `. & -`), con
    * al menos una letra y sin números de 6 cifras o más. Lo guardamos en mayúsculas y sin tildes, y
-   * lo verificamos con el banco antes de crear el merchant.
+   * lo verificamos antes de crear el merchant.
    */
   descriptor: string;
   /** Su CUIT o CUIL: 11 dígitos, sin guiones, siempre como string. No puede ser el de tu cuenta. */
@@ -25,8 +25,8 @@ export interface MerchantUpdateParams {
   /** El nombre nuevo (de 2 a 120 caracteres, en una línea). Sin él, no cambia. */
   name?: string | null;
   /**
-   * El descriptor nuevo, con las mismas reglas que al crear. Si cambia, lo verificamos con el banco:
-   * los pagos nuevos salen con él y los que ya creaste conservan su CVU. Sin él, no cambia.
+   * El descriptor nuevo, con las mismas reglas que al crear. Si cambia, lo verificamos: los pagos
+   * nuevos salen con él y los que ya creaste conservan su CVU. Sin él, no cambia.
    */
   descriptor?: string | null;
 }
@@ -106,12 +106,12 @@ export class MerchantService {
 
   /**
    * Crea un merchant con su nombre, su descriptor y su CUIT o CUIL (`POST /v1/payments/merchants`).
-   * Antes verificamos el descriptor con el banco, así que puede tardar hasta 45 s (el timeout por
-   * defecto, 65 s, alcanza). Vuelve `201` con `status: "active"` y el descriptor como lo registró
-   * el banco: en mayúsculas y sin tildes.
+   * Antes verificamos el descriptor, así que puede tardar hasta 45 s (el timeout por defecto, 65 s,
+   * alcanza). Vuelve `201` con `status: "active"` y el descriptor como lo guardamos: en mayúsculas
+   * y sin tildes.
    *
-   * Si el banco no acepta el descriptor, no se crea nada y da `UnprocessableEntityError` con
-   * `code === "DESCRIPTOR_REJECTED"`: probá con otro. Si el banco no responde, `APIError` con
+   * Si no aceptamos el descriptor, no se crea nada y da `UnprocessableEntityError` con
+   * `code === "DESCRIPTOR_REJECTED"`: probá con otro. Si no pudimos verificarlo, `APIError` con
    * `code === "BANK_UNAVAILABLE"` y `retryAfter` en 120: el SDK no reintenta solo y no se creó
    * nada. Cada alta cuenta para un tope diario (`RateLimitError` con `error.data.limit` en
    * `daily`).
@@ -148,10 +148,10 @@ export class MerchantService {
 
   /**
    * Cambia el nombre o el descriptor de un merchant (`POST /v1/payments/merchants/:id`). Un
-   * descriptor nuevo lo verificamos con el banco, como al crear (hasta 45 s,
-   * `DESCRIPTOR_REJECTED` o `BANK_UNAVAILABLE`, y entonces no cambia nada): los pagos nuevos salen
-   * con él y los que ya creaste conservan su CVU. Sin cambios, lo devuelve igual. Un merchant
-   * `inactive` da `ConflictError` con `code === "MERCHANT_STATUS_CONFLICT"`.
+   * descriptor nuevo lo verificamos, como al crear (hasta 45 s, `DESCRIPTOR_REJECTED` o
+   * `BANK_UNAVAILABLE`, y entonces no cambia nada): los pagos nuevos salen con él y los que ya
+   * creaste conservan su CVU. Sin cambios, lo devuelve igual. Un merchant `inactive` da
+   * `ConflictError` con `code === "MERCHANT_STATUS_CONFLICT"`.
    */
   async update(
     merchantId: string,

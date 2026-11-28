@@ -629,6 +629,31 @@ test("los merchants: sin quién emite el CVU, pools ni interruptores, y CUITs de
   assert.equal(taxIdIsValid("27234567891"), true);
 });
 
+test("los merchants: el descriptor lo verificamos nosotros, sin nombrar al banco", () => {
+  // Quien paga ve el descriptor en su banco o billetera, y el descriptor no puede incluir nombres
+  // de bancos o billeteras: fuera de eso, los docs de los merchants no nombran al banco. El
+  // CHANGELOG de la 1.5.0 queda como se publicó.
+  const read = (file: string): string => readFileSync(path.join(ROOT, file), "utf8");
+  const example = read(MERCHANT_EXAMPLE);
+  const sandbox = readmeSection("Sandbox").split("\n");
+  const docs: [string, string][] = [
+    ["README.md › Merchants", readmeSection("Merchants")],
+    ["README.md › Sandbox", sandbox.find((line) => line.startsWith("- **Merchants.**")) ?? ""],
+    [MERCHANT_EXAMPLE, example],
+    ["src/merchant.ts", read(path.join("src", "merchant.ts"))],
+    ["src/merchantService.ts", read(path.join("src", "merchantService.ts"))],
+  ];
+  for (const [where, text] of docs) {
+    assert.ok(text.includes("descriptor"), where);
+    const rest = text.replace(/su banco o billetera|bancos o billeteras/g, "");
+    assert.doesNotMatch(rest, /banco/i, where);
+  }
+  // DESCRIPTOR_REJECTED, en «Errores» y en el ejemplo: lo que responde la API.
+  const rejected = "`DESCRIPTOR_REJECTED`: no aceptamos el descriptor de un merchant";
+  assert.ok(readmeSection("Errores").includes(rejected));
+  assert.ok(example.includes('console.log("No aceptamos ese descriptor. Probá con otro.");'));
+});
+
 test("el README y los ejemplos: sin CDNs de terceros, el SDK de servidor viejo ni competidores", () => {
   const files = readdirSync(path.join(ROOT, "examples")).map((name) => path.join("examples", name));
   for (const file of ["README.md", ...files]) {

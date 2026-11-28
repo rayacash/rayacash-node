@@ -3127,7 +3127,7 @@ const MERCHANT_BODY = `{"name":${MERCHANT_NAME_JSON},"descriptor":"PANADERIA EJE
 const MERCHANT_NOT_FOUND_MESSAGE = "No encontramos ese merchant.";
 const MERCHANT_STATUS_MESSAGE =
   "El merchant no está en un estado que permita esta operación. Revisá su status.";
-const DESCRIPTOR_REJECTED_MESSAGE = "El banco no aceptó el descriptor. Probá con otro.";
+const DESCRIPTOR_REJECTED_MESSAGE = "No aceptamos ese descriptor. Probá con otro.";
 const DESCRIPTOR_FORMAT_MESSAGE =
   "descriptor tiene que tener de 3 a 40 caracteres (letras, números, espacios y . & -), al " +
   "menos una letra y ningún número de 6 cifras o más.";
