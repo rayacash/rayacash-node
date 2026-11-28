@@ -83,6 +83,8 @@ export const PAYMENT_PENDING = {
   checkout_url: `https://raya.cash/payments/${PAYMENT_ID}`,
   return_url: "https://tienda.example.com/pedidos/1042",
   payer: null,
+  // Justo después de payer, como lo manda la API: el id del merchant del pago, o null.
+  merchant: null,
   failure_code: null,
   metadata: { cliente_id: "8812" },
   expires_at: "2026-10-25T14:00:00Z",
@@ -109,13 +111,19 @@ export const PAYMENT_REFUNDED = {
   refunded_at: "2026-10-24T15:30:00Z",
 };
 
+// Un pago de antes de que la API sumara merchant (el replay de una Idempotency-Key vieja o un
+// webhook reenviado, cuyo body se guardó una vez): sin la clave. El SDK no la exige.
+const { merchant: _merchant, ...paymentBeforeMerchant } = PAYMENT_SUCCEEDED;
+export const PAYMENT_SUCCEEDED_WITHOUT_MERCHANT = paymentBeforeMerchant;
+
+// Un evento de antes de que la API sumara livemode (y merchant, que llegó después): sin los dos.
 export const EVENT_PAYMENT_SUCCEEDED = {
   id: "evt_4mQ8sT2vX7bN1kR5wZ9cH3jL",
   object: "event",
   type: "payment.succeeded",
   api_version: "2026-10-23",
   created_at: "2026-10-24T14:12:09Z",
-  data: { object: PAYMENT_SUCCEEDED },
+  data: { object: PAYMENT_SUCCEEDED_WITHOUT_MERCHANT },
 };
 
 // Vectores fijos de la firma (raya-api webhooks/tests_crypto.py y api.md).
@@ -497,6 +505,7 @@ export const SANDBOX_PAYMENT_PENDING = {
   checkout_url: `https://raya.cash/sandbox/pay/${SANDBOX_PAYMENT_ID}`,
   return_url: null,
   payer: null,
+  merchant: null,
   failure_code: null,
   metadata: {},
   expires_at: "2026-11-12T14:00:00Z",
@@ -946,4 +955,93 @@ export const EVENT_INVOICE_ISSUED = {
   created_at: "2026-11-18T14:30:09Z",
   livemode: true,
   data: { object: INVOICE_ISSUED },
+};
+
+// Merchants (los datos de ejemplo de raya.cash/api/payments/merchants, sintéticos): Panadería
+// Ejemplo, una empresa en cuyo nombre cobrás, y Juana Ejemplo, una persona humana con su CUIL. Los
+// CUIT y CUIL tienen el verificador cambiado a propósito. El descriptor es el que registró el
+// banco: en mayúsculas y sin tildes.
+export const MERCHANT_ID = "mch_8fK2nQ4xLz7Rb1Tv9Wc3Yd5H";
+export const MERCHANT_OTHER_ID = "mch_5Rt2Wq8Zm1Xk7Np4Hj0Lc6Vb";
+export const MERCHANT_TAX_ID = "30715986423";
+
+// Recién creado: 201, active.
+export const MERCHANT_ACTIVE = {
+  id: MERCHANT_ID,
+  object: "merchant",
+  name: "Panadería Ejemplo",
+  descriptor: "PANADERIA EJEMPLO",
+  tax_id: MERCHANT_TAX_ID,
+  status: "active",
+  deactivated_by: null,
+  created_at: "2026-11-27T14:00:00Z",
+};
+
+// Con el nombre y el descriptor nuevos: los pagos nuevos salen con este descriptor.
+export const MERCHANT_UPDATED = {
+  ...MERCHANT_ACTIVE,
+  name: "Panadería Ejemplo Centro",
+  descriptor: "PANADERIA EJEMPLO CENTRO",
+};
+
+// Desactivado por vos: no acepta pagos nuevos y lo podés reactivar.
+export const MERCHANT_INACTIVE = {
+  ...MERCHANT_ACTIVE,
+  status: "inactive",
+  deactivated_by: "account",
+};
+
+// Desactivado por Raya: no lo podés reactivar ni actualizar.
+export const MERCHANT_DEACTIVATED_BY_RAYA = {
+  ...MERCHANT_ACTIVE,
+  status: "inactive",
+  deactivated_by: "raya",
+};
+
+// Otro merchant de la cuenta, más nuevo y desactivado por vos: una persona humana, con su CUIL.
+export const MERCHANT_OTHER_INACTIVE = {
+  id: MERCHANT_OTHER_ID,
+  object: "merchant",
+  name: "Juana Ejemplo",
+  descriptor: "JUANA EJEMPLO",
+  tax_id: "27234567892",
+  status: "inactive",
+  deactivated_by: "account",
+  created_at: "2026-11-27T15:30:00Z",
+};
+
+export const MERCHANT_NEXT_CURSOR =
+  "MjAyNi0xMS0yN1QxNDowMDowMFp8bWNoXzhmSzJuUTR4THo3UmIxVHY5V2MzWWQ1SA";
+
+// Del más nuevo al más viejo.
+export const MERCHANT_LIST = {
+  object: "list",
+  data: [MERCHANT_OTHER_INACTIVE, MERCHANT_ACTIVE],
+  has_more: true,
+  next_cursor: MERCHANT_NEXT_CURSOR,
+};
+
+export function merchantPage(ids: string[], nextCursor: string | null): Record<string, unknown> {
+  return {
+    object: "list",
+    data: ids.map((id) => ({ ...MERCHANT_ACTIVE, id })),
+    has_more: nextCursor !== null,
+    next_cursor: nextCursor,
+  };
+}
+
+// Un pago con merchant: su CVU sale a nombre del descriptor del merchant y el pago trae su id.
+export const PAYMENT_WITH_MERCHANT = { ...PAYMENT_PENDING, merchant: MERCHANT_ID };
+
+// En un sandbox: un merchant de prueba (su mch_ no existe en tu cuenta real) y un pago con él, que
+// muestra el mismo CVU de prueba que los demás.
+export const SANDBOX_MERCHANT_ID = "mch_2Pk9Yd4Tw7Bn0Qx3Lm6Hc1Rv";
+export const SANDBOX_MERCHANT = {
+  ...MERCHANT_ACTIVE,
+  id: SANDBOX_MERCHANT_ID,
+  created_at: "2026-11-27T16:00:00Z",
+};
+export const SANDBOX_PAYMENT_WITH_MERCHANT = {
+  ...SANDBOX_PAYMENT_PENDING,
+  merchant: SANDBOX_MERCHANT_ID,
 };

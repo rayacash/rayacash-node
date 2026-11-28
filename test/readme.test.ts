@@ -8,6 +8,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { MERCHANT_OTHER_INACTIVE, MERCHANT_TAX_ID } from "./fixtures.ts";
 import { isolate } from "./helpers.ts";
 
 isolate();
@@ -457,6 +458,175 @@ test("el Facturador en «Errores», «Webhooks», «Idempotencia» y «Sandbox»
   assert.ok(sandbox.includes("el Facturador (`invoices.*`)"));
   // En TypeScript, invoices.create sin idempotencyKey no compila.
   assert.ok(README.includes("`psp.transfers.create` e `invoices.create` sin `idempotencyKey` no"));
+});
+
+const RESTRICTED_KEY_CODES = ["API_KEY_IP_NOT_ALLOWED", "API_KEY_DESTINATION_NOT_ALLOWED"];
+
+test("las claves restringidas: sus 2 códigos en «Errores» y en «Seguridad», con data.ip", () => {
+  const errors = readmeSection("Errores");
+  const security = readmeSection("Seguridad");
+  for (const code of RESTRICTED_KEY_CODES) {
+    assert.ok(errors.includes(`\`${code}\``), code);
+    assert.ok(security.includes(code), code);
+  }
+  assert.ok(errors.includes("`error.data.ip`"));
+  assert.ok(security.includes("`error.data.ip`"));
+  // Sin una IP confiable, data viene en null: un handler que lee error.data.ip sin mirarlo revienta.
+  const nullData = "`error.data` es `null` si no pudimos determinarla";
+  assert.ok(errors.includes(nullData));
+  assert.ok(security.includes(nullData));
+  // Solo la clave secreta real: las de prueba nunca son restringidas.
+  assert.ok(security.includes("Las claves de prueba nunca son restringidas."));
+  // Una IP compartida (VPN, WARP sin IP dedicada) no protege: cualquiera sale por ella.
+  const sharedIp =
+    "No cargues la IP de una VPN ni de un servicio que la comparte con otros usuarios";
+  assert.ok(security.includes(sharedIp));
+});
+
+const MERCHANT_CODES = ["MERCHANT_NOT_FOUND", "MERCHANT_STATUS_CONFLICT", "DESCRIPTOR_REJECTED"];
+const MERCHANT_EXAMPLE = path.join("examples", "cobrar-a-nombre-de-un-merchant.mjs");
+
+/** Si el dígito verificador de un CUIT o CUIL es el correcto (módulo 11). */
+function taxIdIsValid(taxId: string): boolean {
+  if (!/^\d{11}$/.test(taxId)) return false;
+  const digits = [...taxId].map(Number);
+  const weights = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
+  const sum = weights.reduce((total, weight, index) => total + weight * (digits[index] ?? 0), 0);
+  const check = (11 - (sum % 11)) % 11;
+  return check !== 10 && check === digits[10];
+}
+
+test("la sección Merchants: después de Paginación, en el índice y con la referencia", () => {
+  assert.ok(
+    README.includes(
+      "\n- [Paginación](#paginación)\n- [Merchants](#merchants)\n- [Identidad](#identidad)\n",
+    ),
+    "falta en el índice, entre Paginación e Identidad",
+  );
+  const start = README.indexOf("\n## Merchants\n");
+  assert.ok(README.indexOf("\n## Paginación\n") < start, "va después de «Paginación»");
+  assert.ok(start < README.indexOf("\n## Identidad\n"), "va antes de «Identidad»");
+  const section = readmeSection("Merchants");
+  for (const text of [
+    "https://raya.cash/api/payments/merchants",
+    // En piloto, y lo que ve quien paga.
+    '`code === "API_NOT_ENABLED"`',
+    "El CVU del pago sale a nombre del descriptor",
+    "La plata se acredita en tu cuenta",
+    "`201`",
+    "hasta 45 s",
+    "hasta 40 s",
+    '`code === "DESCRIPTOR_REJECTED"`',
+    '`code === "BANK_UNAVAILABLE"` y `error.retryAfter` en 120',
+    "el SDK no reintenta solo",
+    "`error.data.limit` en `daily`",
+    '`code === "MERCHANT_NOT_FOUND"` y `error.param` en `merchant`',
+    '`code === "MERCHANT_STATUS_CONFLICT"`',
+    "`payment.merchant ?? null`",
+    "existe desde la 1.5.0",
+    MERCHANT_EXAMPLE,
+  ]) {
+    assert.ok(section.includes(text), text);
+  }
+  // Los 6 métodos y los 2 estados, en sus tablas.
+  for (const method of ["create(", "retrieve(", "list(", "update(", "deactivate(", "reactivate("]) {
+    assert.ok(section.includes(`| \`client.payments.merchants.${method}`), method);
+  }
+  for (const status of ["active", "inactive"]) {
+    assert.ok(section.includes(`| \`${status}\` |`), status);
+  }
+  // En el estilo global, update es estático (Merchant.update(id, params)) y de la instancia.
+  assert.ok(section.includes("`Merchant.create`, `retrieve`, `list`, `update`, `deactivate` y"));
+  assert.ok(section.includes("`merchant.update(params)`, `merchant.deactivate()` y"));
+});
+
+test("la sección Merchants sigue el flujo en orden", () => {
+  // Crear → cobrar con merchant → retrieve → update → deactivate → reactivate → list.
+  const section = readmeSection("Merchants");
+  const flow = section.slice(section.indexOf("El flujo:"));
+  const positions = [
+    "payments.merchants.create(",
+    "payments.create(",
+    "payments.merchants.retrieve(",
+    "payments.merchants.update(",
+    "payments.merchants.deactivate(",
+    "payments.merchants.reactivate(",
+    "payments.merchants.list(",
+  ].map((step) => flow.indexOf(step));
+  assert.ok(
+    positions.every((position) => position >= 0),
+    String(positions),
+  );
+  assert.deepEqual(
+    positions,
+    [...positions].sort((a, b) => a - b),
+    "el flujo está desordenado",
+  );
+  // El pago lleva el id del merchant (no el objeto), y el alta, su idempotencyKey.
+  const payment = flow.indexOf("payments.create(");
+  assert.match(flow.slice(payment, flow.indexOf("```", payment)), /merchant: merchant\.id/);
+  const create = flow.indexOf("payments.merchants.create(");
+  assert.match(flow.slice(create, flow.indexOf("```", create)), /\{ idempotencyKey: /);
+});
+
+test("los merchants en «Antes de empezar», «Errores», «Idempotencia», «Webhooks», «Sandbox» y «Seguridad»", () => {
+  assert.ok(
+    readmeSection("Antes de empezar").includes(
+      "10. **Para cobrar en nombre de tus [merchants](#merchants):**",
+    ),
+  );
+  const errors = readmeSection("Errores");
+  for (const code of MERCHANT_CODES) assert.ok(errors.includes(`\`${code}\``), code);
+  assert.ok(
+    readmeSection("Idempotencia").includes(
+      "las escrituras de los merchants (`payments.merchants.create`, `update`, `deactivate` y " +
+        "`reactivate`)",
+    ),
+  );
+  assert.ok(readmeSection("Webhooks").includes("trae su `id` en `merchant`"));
+  assert.ok(readmeSection("Seguridad").includes("`console.log(merchant)`"));
+  const sandbox = readmeSection("Sandbox").split("\n");
+  const bullet = (start: string): string =>
+    sandbox.find((line) => line.startsWith(start)) ?? `(falta «${start}»)`;
+  assert.match(
+    bullet("- **Merchants.**"),
+    /`client\.payments\.merchants` funciona con la clave secreta de prueba/,
+  );
+  // Funcionan en el sandbox: no están entre lo que responde SANDBOX_NOT_SUPPORTED.
+  assert.doesNotMatch(bullet("- **Todavía no está disponible en el sandbox:**"), /merchant/i);
+  // Al pasar a producción, los mch_ del sandbox no existen en la cuenta real.
+  const goLive = bullet("- **Para pasar a producción,**");
+  assert.ok(goLive.includes("Creá de nuevo tus merchants con tu clave real"), goLive);
+  assert.ok(goLive.includes('`code === "MERCHANT_NOT_FOUND"`'), goLive);
+});
+
+test("los merchants: sin quién emite el CVU, pools ni interruptores, y CUITs de ejemplo inválidos", () => {
+  // Los docs públicos (el README es la página de npm) no nombran al titular legal de los CVU, su
+  // CUIT, los pools ni los interruptores de la API.
+  for (const file of [
+    "README.md",
+    "CHANGELOG.md",
+    MERCHANT_EXAMPLE,
+    path.join("src", "merchant.ts"),
+    path.join("src", "merchantService.ts"),
+  ]) {
+    const text = readFileSync(path.join(ROOT, file), "utf8");
+    assert.doesNotMatch(text, /PHILIDOR|30718257073|\bpools?\b|interruptor/i, file);
+  }
+  // Los CUIT y CUIL de ejemplo tienen el verificador cambiado a propósito: nunca uno real.
+  const examples = [
+    ...readmeSection("Merchants").matchAll(/tax_id: "(\d{11})"/g),
+    ...readFileSync(path.join(ROOT, "src", "merchantService.ts"), "utf8").matchAll(
+      /\(como "(\d{11})"\)/g,
+    ),
+  ].map((match) => match[1] ?? "");
+  assert.ok(examples.length >= 2, String(examples));
+  for (const taxId of [...examples, MERCHANT_TAX_ID, MERCHANT_OTHER_INACTIVE.tax_id]) {
+    assert.equal(taxIdIsValid(taxId), false, taxId);
+  }
+  // El chequeo distingue: estos dos son válidos.
+  assert.equal(taxIdIsValid("30715986422"), true);
+  assert.equal(taxIdIsValid("27234567891"), true);
 });
 
 test("el README y los ejemplos: sin CDNs de terceros, el SDK de servidor viejo ni competidores", () => {

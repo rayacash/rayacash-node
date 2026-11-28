@@ -14,6 +14,7 @@ import {
   IdentityVerificationFiles,
   Invoice,
   ListObject,
+  Merchant,
   OAuth,
   OAuthToken,
   Payment,
@@ -42,6 +43,12 @@ import {
   INVOICE_ISSUED,
   INVOICE_LIST,
   INVOICE_PENDING,
+  MERCHANT_ACTIVE,
+  MERCHANT_ID,
+  MERCHANT_INACTIVE,
+  MERCHANT_LIST,
+  MERCHANT_TAX_ID,
+  MERCHANT_UPDATED,
   OAUTH_CODE,
   OAUTH_TOKEN,
   ORDER_ID,
@@ -53,6 +60,7 @@ import {
   PAYMENT_PENDING,
   PAYMENT_REFUNDED,
   PAYMENT_SUCCEEDED,
+  PAYMENT_WITH_MERCHANT,
   PAYOUT_COMPLETED,
   PAYOUT_DESTINATION,
   PAYOUT_ID,
@@ -801,6 +809,174 @@ test("los eventos invoice.* de Webhook.constructEvent traen la Invoice", () => {
   assert.equal(invoice.status, "issued");
   assert.equal(invoice.cae, INVOICE_ISSUED.cae);
   assert.equal(invoice.lastResponse, null);
+});
+
+// --- Merchants --------------------------------------------------------------------------------
+
+test("Merchants: Merchant.create, retrieve, list, update, deactivate y reactivate, con la clave secreta", async () => {
+  const api = globalAPI();
+  api.add(201, MERCHANT_ACTIVE);
+  const merchant = await Merchant.create(
+    { name: "Panadería Ejemplo", descriptor: "PANADERIA EJEMPLO", tax_id: MERCHANT_TAX_ID },
+    { idempotencyKey: "alta-1" },
+  );
+  assert.equal(merchant.constructor, Merchant);
+  assert.equal(merchant.lastResponse?.httpStatus, 201);
+  assert.deepEqual([api.last.method, api.last.url.pathname], ["POST", "/v1/payments/merchants"]);
+  assert.equal(
+    api.last.body,
+    `{"name":"Panader\\u00eda Ejemplo","descriptor":"PANADERIA EJEMPLO","tax_id":"${MERCHANT_TAX_ID}"}`,
+  );
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(api.last.headers.get("idempotency-key"), "alta-1");
+
+  api.add(200, MERCHANT_ACTIVE);
+  assert.equal((await Merchant.retrieve(MERCHANT_ID)).descriptor, "PANADERIA EJEMPLO");
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.headers.get("idempotency-key")],
+    ["GET", `/v1/payments/merchants/${MERCHANT_ID}`, null],
+  );
+
+  api.add(200, MERCHANT_LIST);
+  const page = await Merchant.list({ status: "active", limit: 2 });
+  assert.equal(page.constructor, ListObject);
+  assert.ok(page.data.every((item) => item instanceof Merchant));
+  assert.equal(api.last.url.search, "?status=active&limit=2");
+
+  api.add(200, MERCHANT_UPDATED);
+  const updated = await Merchant.update(
+    MERCHANT_ID,
+    { descriptor: "PANADERIA EJEMPLO CENTRO" },
+    { idempotencyKey: "cambio-1" },
+  );
+  assert.equal(updated.descriptor, "PANADERIA EJEMPLO CENTRO");
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.body],
+    ["POST", `/v1/payments/merchants/${MERCHANT_ID}`, '{"descriptor":"PANADERIA EJEMPLO CENTRO"}'],
+  );
+  assert.equal(api.last.headers.get("idempotency-key"), "cambio-1");
+
+  api.add(200, MERCHANT_INACTIVE);
+  api.add(200, MERCHANT_ACTIVE);
+  assert.equal((await Merchant.deactivate(MERCHANT_ID)).status, "inactive");
+  assert.equal(
+    (await Merchant.reactivate(MERCHANT_ID, { idempotencyKey: "alta-2" })).status,
+    "active",
+  );
+  assert.deepEqual(
+    api.requests.slice(-2).map((request) => [request.method, request.url.pathname, request.body]),
+    [
+      ["POST", `/v1/payments/merchants/${MERCHANT_ID}/deactivate`, undefined],
+      ["POST", `/v1/payments/merchants/${MERCHANT_ID}/reactivate`, undefined],
+    ],
+  );
+  assert.ok(api.requests[4]?.headers.get("idempotency-key")); // generada para esa llamada
+  assert.equal(api.last.headers.get("idempotency-key"), "alta-2");
+  assert.equal(api.requests.length, 6);
+});
+
+test("Payment.create con merchant: el estilo global también cobra a su nombre", async () => {
+  const api = globalAPI();
+  api.add(201, PAYMENT_WITH_MERCHANT);
+  const payment = await Payment.create({ amount: 15000, merchant: MERCHANT_ID });
+  assert.equal(payment.merchant, MERCHANT_ID);
+  assert.deepEqual([api.last.method, api.last.url.pathname], ["POST", "/v1/payments"]);
+  assert.equal(api.last.body, `{"amount":15000,"merchant":"${MERCHANT_ID}"}`);
+});
+
+for (const [action, before, after] of [
+  ["deactivate", MERCHANT_ACTIVE, MERCHANT_INACTIVE],
+  ["reactivate", MERCHANT_INACTIVE, MERCHANT_ACTIVE],
+] as const) {
+  test(`merchant.${action}() desde la instancia devuelve un merchant nuevo`, async () => {
+    const api = globalAPI();
+    api.add(200, before);
+    const merchant = await Merchant.retrieve(MERCHANT_ID);
+    api.add(200, after);
+    const changed = await merchant[action]();
+    assert.equal(changed.constructor, Merchant);
+    assert.equal(changed.status, after.status);
+    assert.equal(merchant.status, before.status); // no muta el original
+    assert.deepEqual(
+      [api.last.method, api.last.url.pathname, api.last.body],
+      ["POST", `/v1/payments/merchants/${MERCHANT_ID}/${action}`, undefined],
+    );
+    assert.ok(api.last.headers.get("idempotency-key")); // generada para esta llamada
+  });
+}
+
+test("merchant.update() desde la instancia: el body en el orden de la API y tu clave", async () => {
+  const api = globalAPI();
+  api.add(200, MERCHANT_ACTIVE);
+  const merchant = await Merchant.retrieve(MERCHANT_ID);
+  api.add(200, MERCHANT_UPDATED);
+  const updated = await merchant.update(
+    { descriptor: "PANADERIA EJEMPLO CENTRO", name: "Panadería Ejemplo Centro" },
+    { idempotencyKey: "cambio-2" },
+  );
+  assert.equal(updated.descriptor, "PANADERIA EJEMPLO CENTRO");
+  assert.equal(merchant.descriptor, "PANADERIA EJEMPLO"); // no muta el original
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname],
+    ["POST", `/v1/payments/merchants/${MERCHANT_ID}`],
+  );
+  assert.equal(
+    api.last.body,
+    '{"name":"Panader\\u00eda Ejemplo Centro","descriptor":"PANADERIA EJEMPLO CENTRO"}',
+  );
+  assert.equal(api.last.headers.get("idempotency-key"), "cambio-2");
+});
+
+test("merchant.deactivate() y merchant.update() usan el cliente del que vino", async () => {
+  const globalApi = globalAPI();
+  const otherApi = new MockAPI();
+  const client = otherApi.client(OTHER_KEY);
+  otherApi.add(200, MERCHANT_ACTIVE);
+  const merchant = await client.payments.merchants.retrieve(MERCHANT_ID);
+  otherApi.add(200, MERCHANT_INACTIVE);
+  otherApi.add(200, MERCHANT_UPDATED);
+  await merchant.deactivate({ idempotencyKey: "baja-1" });
+  assert.equal(otherApi.last.url.pathname, `/v1/payments/merchants/${MERCHANT_ID}/deactivate`);
+  assert.equal(otherApi.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  assert.equal(otherApi.last.headers.get("idempotency-key"), "baja-1");
+  await merchant.update({ name: "Panadería Ejemplo Centro" });
+  assert.equal(otherApi.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  assert.deepEqual(globalApi.requests, []);
+});
+
+for (const [action, verb] of [
+  ["update", "actualizar"],
+  ["deactivate", "desactivar"],
+  ["reactivate", "reactivar"],
+] as const) {
+  test(`merchant.${action}() necesita un id`, async () => {
+    const api = globalAPI();
+    const merchant = Merchant.constructFrom({ object: "merchant" });
+    const call = action === "update" ? merchant.update({ name: "Otro" }) : merchant[action]();
+    const error = await rejection(call);
+    assert.ok(error instanceof RangeError);
+    assert.equal(error.message, `Este Merchant no tiene id: no se puede ${verb}.`);
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("Merchant lee RAYA_SECRET_KEY, la apiKey de la llamada pisa la global y, sin clave, no manda nada", async () => {
+  const api = new MockAPI();
+  config.fetch = api.fetch;
+  process.env.RAYA_SECRET_KEY = OTHER_KEY;
+  api.add(200, MERCHANT_ACTIVE);
+  await Merchant.retrieve(MERCHANT_ID);
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  config.apiKey = TEST_KEY;
+  api.add(200, MERCHANT_LIST);
+  await Merchant.list({}, { apiKey: OTHER_KEY });
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  delete process.env.RAYA_SECRET_KEY;
+  config.apiKey = null;
+  const error = await rejection(Merchant.deactivate(MERCHANT_ID));
+  assert.ok(error instanceof AuthenticationError);
+  assert.equal(error.code, "API_KEY_MISSING");
+  assert.equal(api.requests.length, 2);
 });
 
 // --- Sandbox ----------------------------------------------------------------------------------

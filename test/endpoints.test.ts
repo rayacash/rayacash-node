@@ -1,4 +1,4 @@
-// Los 36 endpoints: método, ruta, query, body y headers exactos.
+// Los 42 endpoints: método, ruta, query, body y headers exactos.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -20,6 +20,9 @@ import {
   InvalidRequestError,
   Invoice,
   ListObject,
+  Merchant,
+  type MerchantCreateParams,
+  type MerchantUpdateParams,
   NotFoundError,
   OAuthToken,
   Payment,
@@ -55,6 +58,14 @@ import {
   INVOICE_REJECTED_ID,
   INVOICE_TYPE_C_ID,
   INVOICE_TYPE_C_ISSUED,
+  MERCHANT_ACTIVE,
+  MERCHANT_DEACTIVATED_BY_RAYA,
+  MERCHANT_ID,
+  MERCHANT_INACTIVE,
+  MERCHANT_LIST,
+  MERCHANT_OTHER_ID,
+  MERCHANT_TAX_ID,
+  MERCHANT_UPDATED,
   NOTIFICATION_URL,
   OAUTH_CODE,
   OAUTH_TOKEN,
@@ -68,6 +79,8 @@ import {
   PAYMENT_PENDING,
   PAYMENT_REFUNDED,
   PAYMENT_SUCCEEDED,
+  PAYMENT_SUCCEEDED_WITHOUT_MERCHANT,
+  PAYMENT_WITH_MERCHANT,
   PAYOUT_COMPLETED,
   PAYOUT_DESTINATION,
   PAYOUT_ID,
@@ -99,6 +112,8 @@ import {
   PSP_TRANSFER_OUTBOUND_COMPLETED,
   PSP_TRANSFER_OUTBOUND_PENDING,
   REDIRECT_URI,
+  SANDBOX_MERCHANT,
+  SANDBOX_MERCHANT_ID,
   SANDBOX_ORDER_ID,
   SANDBOX_ORDER_SUCCEEDED,
   SANDBOX_PAYER,
@@ -106,6 +121,7 @@ import {
   SANDBOX_PAYMENT_ID,
   SANDBOX_PAYMENT_PENDING,
   SANDBOX_PAYMENT_SUCCEEDED,
+  SANDBOX_PAYMENT_WITH_MERCHANT,
   SANDBOX_SECRET_KEY,
   SANDBOX_TEST_USER_ID,
   TRANSFER_INBOUND,
@@ -124,7 +140,7 @@ import {
 } from "./fixtures.ts";
 import { isolate, MockAPI, networkError, OTHER_KEY, rejection, TEST_KEY } from "./helpers.ts";
 
-isolate();
+const isolation = isolate();
 
 const IDEMPOTENCY_KEY = "9b2f6c4e-1d3a-4e8b-a5c7-0f9e8d7c6b5a";
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -3094,6 +3110,921 @@ test("invoices: los GET no llevan Idempotency-Key", async () => {
     assert.equal(error.message, "La Idempotency-Key solo va en los POST.");
   }
   assert.deepEqual(api.requests, []);
+});
+
+// --- Merchants --------------------------------------------------------------------------------
+
+const MERCHANTS_URL = "https://api.raya.cash/v1/payments/merchants";
+// Como lo escribe el SDK: JSON en ASCII, como json.dumps de Python.
+const MERCHANT_NAME_JSON = '"Panader\\u00eda Ejemplo"';
+const MERCHANT_PARAMS: MerchantCreateParams = {
+  name: "Panadería Ejemplo",
+  descriptor: "PANADERIA EJEMPLO",
+  tax_id: MERCHANT_TAX_ID,
+};
+const MERCHANT_BODY = `{"name":${MERCHANT_NAME_JSON},"descriptor":"PANADERIA EJEMPLO","tax_id":"${MERCHANT_TAX_ID}"}`;
+// Los textos de la API: el catálogo (publicapi/errors.py) y los de los parámetros.
+const MERCHANT_NOT_FOUND_MESSAGE = "No encontramos ese merchant.";
+const MERCHANT_STATUS_MESSAGE =
+  "El merchant no está en un estado que permita esta operación. Revisá su status.";
+const DESCRIPTOR_REJECTED_MESSAGE = "El banco no aceptó el descriptor. Probá con otro.";
+const DESCRIPTOR_FORMAT_MESSAGE =
+  "descriptor tiene que tener de 3 a 40 caracteres (letras, números, espacios y . & -), al " +
+  "menos una letra y ningún número de 6 cifras o más.";
+const BANK_UNAVAILABLE_MESSAGE =
+  "No pudimos completar la operación. Probá de nuevo en unos minutos.";
+
+test("payments.merchants.create: 201, el body en el orden del contrato y una Idempotency-Key generada", async () => {
+  const api = new MockAPI();
+  api.add(201, MERCHANT_ACTIVE);
+  const merchant = await api.client().payments.merchants.create({
+    tax_id: MERCHANT_TAX_ID,
+    descriptor: "Panadería Ejemplo",
+    name: "Panadería Ejemplo",
+  });
+  assert.equal(merchant.constructor, Merchant);
+  assert.equal(merchant.object, "merchant");
+  assert.equal(merchant.id, MERCHANT_ID);
+  assert.equal(merchant.name, "Panadería Ejemplo");
+  // El descriptor como lo registró el banco: en mayúsculas y sin tildes.
+  assert.equal(merchant.descriptor, "PANADERIA EJEMPLO");
+  assert.equal(merchant.tax_id, MERCHANT_TAX_ID);
+  assert.equal(merchant.status, "active");
+  assert.equal(merchant.deactivated_by, null);
+  assert.equal(merchant.created_at, "2026-11-27T14:00:00Z");
+  assert.equal(merchant.lastResponse?.httpStatus, 201);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.href], ["POST", MERCHANTS_URL]);
+  // name, descriptor y tax_id: el orden de la API, no el de los parámetros. El descriptor viaja
+  // como lo pasaste: lo normaliza la API.
+  assert.equal(
+    request.body,
+    `{"name":${MERCHANT_NAME_JSON},"descriptor":${MERCHANT_NAME_JSON},"tax_id":"${MERCHANT_TAX_ID}"}`,
+  );
+  assert.equal(request.headers.get("content-type"), "application/json");
+  assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  // Sin clave propia, generamos un UUID v4 para esta llamada, como en payments.create.
+  const key = request.headers.get("idempotency-key") ?? "";
+  assert.match(key, UUID_V4);
+  assert.equal(merchant.lastResponse?.idempotencyKey, key);
+});
+
+test("payments.merchants.create con tu idempotencyKey", async () => {
+  const api = new MockAPI();
+  api.add(201, MERCHANT_ACTIVE);
+  const merchant = await api
+    .client()
+    .payments.merchants.create(MERCHANT_PARAMS, { idempotencyKey: IDEMPOTENCY_KEY });
+  assert.equal(api.last.body, MERCHANT_BODY);
+  assert.equal(api.last.headers.get("idempotency-key"), IDEMPOTENCY_KEY);
+  assert.equal(merchant.lastResponse?.idempotencyKey, IDEMPOTENCY_KEY);
+});
+
+const MERCHANT_CREATE_NAMES = "name, descriptor y tax_id";
+const MERCHANT_NAME_TYPE = "name tiene que ser un string con el nombre del merchant, no";
+const MERCHANT_DESCRIPTOR_TYPE =
+  "descriptor tiene que ser un string con el descriptor del merchant (el nombre que ve quien " +
+  "paga), no";
+const MERCHANT_TAX_ID_TYPE =
+  "tax_id tiene que ser un string con el CUIT o CUIL del merchant, 11 dígitos sin guiones " +
+  '(como "30715986423"), no';
+
+const MERCHANT_CREATE_INVALID: Array<
+  [string, unknown, typeof TypeError | typeof RangeError, string | RegExp]
+> = [
+  [
+    "params que no son un objeto",
+    "Panadería Ejemplo",
+    TypeError,
+    `payments.merchants.create recibe un objeto con sus parámetros (${MERCHANT_CREATE_NAMES}).`,
+  ],
+  ["sin params", undefined, TypeError, `${MERCHANT_NAME_TYPE} undefined.`],
+  [
+    "sin name",
+    { descriptor: "PANADERIA EJEMPLO", tax_id: MERCHANT_TAX_ID },
+    TypeError,
+    `${MERCHANT_NAME_TYPE} undefined.`,
+  ],
+  ["un name en null", { ...MERCHANT_PARAMS, name: null }, TypeError, `${MERCHANT_NAME_TYPE} null.`],
+  [
+    "un name numérico",
+    { ...MERCHANT_PARAMS, name: 1042 },
+    TypeError,
+    `${MERCHANT_NAME_TYPE} number.`,
+  ],
+  [
+    "sin descriptor",
+    { name: "Panadería Ejemplo", tax_id: MERCHANT_TAX_ID },
+    TypeError,
+    `${MERCHANT_DESCRIPTOR_TYPE} undefined.`,
+  ],
+  [
+    "un descriptor que es un objeto",
+    { ...MERCHANT_PARAMS, descriptor: { text: "PANADERIA EJEMPLO" } },
+    TypeError,
+    `${MERCHANT_DESCRIPTOR_TYPE} un objeto.`,
+  ],
+  [
+    "sin tax_id",
+    { name: "Panadería Ejemplo", descriptor: "PANADERIA EJEMPLO" },
+    TypeError,
+    `${MERCHANT_TAX_ID_TYPE} undefined.`,
+  ],
+  [
+    "un tax_id numérico",
+    { ...MERCHANT_PARAMS, tax_id: 30715986423 },
+    TypeError,
+    `${MERCHANT_TAX_ID_TYPE} number.`,
+  ],
+  [
+    "status, que no se elige al crear",
+    { ...MERCHANT_PARAMS, status: "active" },
+    TypeError,
+    `payments.merchants.create no acepta "status": los parámetros son ${MERCHANT_CREATE_NAMES}.`,
+  ],
+  [
+    "external_reference, que la API no tiene",
+    { ...MERCHANT_PARAMS, external_reference: "cliente-8812" },
+    TypeError,
+    `payments.merchants.create no acepta "external_reference": los parámetros son ${MERCHANT_CREATE_NAMES}.`,
+  ],
+  [
+    "metadata, que la API no tiene",
+    { ...MERCHANT_PARAMS, metadata: { plan: "pro" } },
+    TypeError,
+    `payments.merchants.create no acepta "metadata": los parámetros son ${MERCHANT_CREATE_NAMES}.`,
+  ],
+  [
+    "la idempotencyKey entre los parámetros",
+    { ...MERCHANT_PARAMS, idempotencyKey: "k" },
+    TypeError,
+    /^payments\.merchants\.create no acepta idempotencyKey entre los parámetros: .*va en las opciones/,
+  ],
+];
+
+for (const [label, params, ErrorType, message] of MERCHANT_CREATE_INVALID) {
+  test(`payments.merchants.create valida antes de mandar: ${label}`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().payments.merchants as any;
+    const error = await rejection(untyped.create(params));
+    assert.equal(error.constructor, ErrorType);
+    if (typeof message === "string") assert.equal(error.message, message);
+    else assert.match(error.message, message);
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("lo demás lo valida la API: los largos, el descriptor y el CUIT llegan tal cual", async () => {
+  const api = new MockAPI();
+  const merchants = api.client().payments.merchants;
+  api.addError(
+    400,
+    "PARAMETER_INVALID",
+    "name tiene que tener de 2 a 120 caracteres, en una sola línea.",
+    { field: "name" },
+  );
+  let error = await rejection(merchants.create({ ...MERCHANT_PARAMS, name: "P" }));
+  assert.ok(error instanceof InvalidRequestError);
+  assert.equal(error.code, "PARAMETER_INVALID");
+  assert.equal(error.param, "name");
+  assert.equal(
+    api.last.body,
+    `{"name":"P","descriptor":"PANADERIA EJEMPLO","tax_id":"${MERCHANT_TAX_ID}"}`,
+  );
+  // Los caracteres, los números largos y los nombres reservados del descriptor los mira la API.
+  api.addError(400, "PARAMETER_INVALID", DESCRIPTOR_FORMAT_MESSAGE, { field: "descriptor" });
+  error = await rejection(merchants.create({ ...MERCHANT_PARAMS, descriptor: "Panadería #1" }));
+  assert.equal(error.param, "descriptor");
+  assert.equal(error.message, DESCRIPTOR_FORMAT_MESSAGE);
+  assert.match(api.last.body ?? "", /"descriptor":"Panader\\u00eda #1"/);
+  const reserved = "descriptor no puede incluir «RAYA CASH»: es un nombre reservado.";
+  api.addError(400, "PARAMETER_INVALID", reserved, { field: "descriptor" });
+  error = await rejection(merchants.create({ ...MERCHANT_PARAMS, descriptor: "Raya Cash Pagos" }));
+  assert.equal(error.param, "descriptor");
+  assert.equal(error.message, reserved);
+  // Un CUIT con guiones viaja como lo pasaste; el de tu propia cuenta también lo rechaza la API.
+  const taxIdInvalid = "tax_id tiene que ser un CUIL o CUIT válido: 11 dígitos, sin guiones.";
+  api.addError(400, "PARAMETER_INVALID", taxIdInvalid, { field: "tax_id" });
+  error = await rejection(merchants.create({ ...MERCHANT_PARAMS, tax_id: "30-71598642-3" }));
+  assert.equal(error.param, "tax_id");
+  assert.equal(error.message, taxIdInvalid);
+  assert.match(api.last.body ?? "", /"tax_id":"30-71598642-3"\}$/);
+  const ownTaxId = "tax_id no puede ser el CUIT o CUIL de tu propia cuenta.";
+  api.addError(400, "PARAMETER_INVALID", ownTaxId, { field: "tax_id" });
+  error = await rejection(merchants.create(MERCHANT_PARAMS));
+  assert.equal(error.param, "tax_id");
+  assert.equal(error.message, ownTaxId);
+  // Un string vacío es un string: llega, y la API lo da por faltante.
+  api.addError(400, "PARAMETER_MISSING", "Falta el parámetro name.", { field: "name" });
+  error = await rejection(merchants.create({ ...MERCHANT_PARAMS, name: "" }));
+  assert.equal(error.code, "PARAMETER_MISSING");
+  assert.equal(error.param, "name");
+  assert.equal(api.requests.length, 6); // los 4xx no se reintentan
+});
+
+test("payments.merchants.create: DESCRIPTOR_REJECTED es UnprocessableEntityError, en descriptor y sin reintentos", async () => {
+  const api = new MockAPI();
+  api.addError(422, "DESCRIPTOR_REJECTED", DESCRIPTOR_REJECTED_MESSAGE, { field: "descriptor" });
+  const error = await rejection(
+    api.client().payments.merchants.create(MERCHANT_PARAMS, { idempotencyKey: "alta-1" }),
+  );
+  assert.ok(error instanceof UnprocessableEntityError);
+  assert.equal(error.code, "DESCRIPTOR_REJECTED");
+  assert.equal(error.httpStatus, 422);
+  assert.equal(error.message, DESCRIPTOR_REJECTED_MESSAGE);
+  assert.deepEqual(error.data, { field: "descriptor" });
+  assert.equal(error.idempotencyKey, "alta-1");
+  assert.equal(api.requests.length, 1);
+});
+
+test("payments.merchants.create: BANK_UNAVAILABLE con Retry-After 120 da el error en una sola request", async () => {
+  // Con más de 60 s el SDK no reintenta solo: cada reintento sería otra alta en el banco.
+  const api = new MockAPI();
+  api.addError(503, "BANK_UNAVAILABLE", BANK_UNAVAILABLE_MESSAGE, null, {
+    headers: { "Retry-After": "120" },
+  });
+  const error = await rejection(api.client().payments.merchants.create(MERCHANT_PARAMS));
+  assert.ok(error instanceof APIError);
+  assert.equal(error.code, "BANK_UNAVAILABLE");
+  assert.equal(error.httpStatus, 503);
+  assert.equal(error.retryAfter, 120);
+  assert.match(error.idempotencyKey ?? "", UUID_V4);
+  assert.equal(api.requests.length, 1);
+});
+
+test("payments.merchants.create reintenta un corte y un 503 corto con la misma Idempotency-Key y el mismo body", async () => {
+  const api = new MockAPI();
+  api.failWith(networkError("ECONNRESET"));
+  api.addError(503, "TEMPORARILY_UNAVAILABLE", "Probá de nuevo en unos segundos.", null, {
+    headers: { "Retry-After": "5" },
+  });
+  api.add(201, MERCHANT_ACTIVE);
+  const merchant = await api.client().payments.merchants.create(MERCHANT_PARAMS);
+  assert.equal(merchant.id, MERCHANT_ID);
+  assert.equal(api.requests.length, 3);
+  const [first] = api.requests;
+  const key = first?.headers.get("idempotency-key") ?? "";
+  assert.match(key, UUID_V4);
+  for (const request of api.requests) {
+    assert.equal(request.headers.get("idempotency-key"), key);
+    assert.equal(request.body, MERCHANT_BODY);
+  }
+  assert.equal(merchant.lastResponse?.idempotencyKey, key);
+});
+
+test("payments.merchants.create: el tope diario (429 con data.limit daily y Retry-After largo) no se reintenta", async () => {
+  const api = new MockAPI();
+  api.addError(
+    429,
+    "RATE_LIMITED",
+    "Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo.",
+    { limit: "daily" },
+    { headers: { "Retry-After": "43200" } },
+  );
+  const error = await rejection(
+    api.client().payments.merchants.create(MERCHANT_PARAMS, { idempotencyKey: "alta-tope" }),
+  );
+  assert.ok(error instanceof RateLimitError);
+  assert.deepEqual(error.data, { limit: "daily" });
+  assert.equal(error.retryAfter, 43200);
+  assert.equal(error.idempotencyKey, "alta-tope");
+  assert.equal(api.requests.length, 1); // más de 60 s: el SDK no espera, lanza el error
+});
+
+test("payments.merchants.create: el tope diario con un Retry-After corto (60 s o menos) se reintenta solo, con la misma Idempotency-Key", async () => {
+  // Como cualquier 429: si la ventana del tope se libera enseguida, el SDK espera Retry-After y
+  // vuelve a mandar el alta con la misma clave y el mismo body (el 429 no creó nada).
+  const api = new MockAPI();
+  api.addError(
+    429,
+    "RATE_LIMITED",
+    "Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo.",
+    { limit: "daily" },
+    { headers: { "Retry-After": "1" } },
+  );
+  api.add(201, MERCHANT_ACTIVE);
+  const merchant = await api.client().payments.merchants.create(MERCHANT_PARAMS);
+  assert.ok(merchant instanceof Merchant);
+  assert.equal(merchant.id, MERCHANT_ID);
+  assert.equal(api.requests.length, 2);
+  const [first, second] = api.requests;
+  const key = first?.headers.get("idempotency-key") ?? "";
+  assert.match(key, UUID_V4);
+  assert.equal(second?.headers.get("idempotency-key"), key);
+  assert.equal(first?.body, MERCHANT_BODY);
+  assert.equal(second?.body, MERCHANT_BODY);
+  assert.deepEqual(isolation.sleeps, [1]); // esperó lo que pidió Retry-After
+  assert.equal(merchant.lastResponse?.idempotencyKey, key);
+});
+
+test("payments.merchants: fuera del piloto o sin tu negocio configurado, PermissionDeniedError", async () => {
+  const api = new MockAPI();
+  const merchants = api.client().payments.merchants;
+  const notEnabled =
+    "La API todavía no está habilitada para tu cuenta. Escribinos a soporte@raya.cash.";
+  api.addError(403, "API_NOT_ENABLED", notEnabled);
+  api.addError(403, "API_NOT_ENABLED", notEnabled);
+  api.addError(
+    403,
+    "MERCHANT_NOT_CONFIGURED",
+    "Para crear pagos, primero configurá tu negocio en Configuración › Negocio.",
+  );
+  let error = await rejection(merchants.list());
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "API_NOT_ENABLED");
+  error = await rejection(merchants.create(MERCHANT_PARAMS));
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "API_NOT_ENABLED");
+  error = await rejection(merchants.create(MERCHANT_PARAMS));
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "MERCHANT_NOT_CONFIGURED");
+  assert.equal(api.requests.length, 3);
+});
+
+test("payments.merchants.retrieve", async () => {
+  const api = new MockAPI();
+  api.add(200, MERCHANT_ACTIVE);
+  const merchant = await api.client().payments.merchants.retrieve(MERCHANT_ID);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.href], ["GET", `${MERCHANTS_URL}/${MERCHANT_ID}`]);
+  assert.equal(request.body, undefined);
+  assert.equal(request.headers.get("content-type"), null);
+  assert.equal(request.headers.get("idempotency-key"), null);
+  assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(merchant.constructor, Merchant);
+  assert.deepEqual(merchant.toJSON(), MERCHANT_ACTIVE);
+  assert.equal(merchant.lastResponse?.httpStatus, 200);
+  assert.equal(merchant.lastResponse?.idempotencyKey, null);
+});
+
+test("payments.merchants.retrieve: uno que desactivó Raya trae deactivated_by en raya", async () => {
+  const api = new MockAPI();
+  api.add(200, MERCHANT_DEACTIVATED_BY_RAYA);
+  api.add(200, MERCHANT_INACTIVE);
+  const byRaya = await api.client().payments.merchants.retrieve(MERCHANT_ID);
+  assert.deepEqual([byRaya.status, byRaya.deactivated_by], ["inactive", "raya"]);
+  const byYou = await api.client().payments.merchants.retrieve(MERCHANT_ID);
+  assert.deepEqual([byYou.status, byYou.deactivated_by], ["inactive", "account"]);
+});
+
+test("payments.merchants.retrieve: MERCHANT_NOT_FOUND es NotFoundError y no se reintenta", async () => {
+  // Uno que no existe, uno de otra cuenta y un id mal formado dan el mismo 404, con data en null.
+  const api = new MockAPI();
+  api.addError(404, "MERCHANT_NOT_FOUND", MERCHANT_NOT_FOUND_MESSAGE);
+  const error = await rejection(api.client().payments.merchants.retrieve("mch_x"));
+  assert.ok(error instanceof NotFoundError);
+  assert.ok(error instanceof InvalidRequestError);
+  assert.equal(error.code, "MERCHANT_NOT_FOUND");
+  assert.equal(error.message, MERCHANT_NOT_FOUND_MESSAGE);
+  assert.equal(error.data, null);
+  assert.equal(error.param, null);
+  assert.equal(error.requestId, "req_test00000000000000000001");
+  assert.equal(api.requests.length, 1);
+});
+
+test("payments.merchants: los ids van codificados en la ruta y con la clave de la llamada", async () => {
+  const api = new MockAPI();
+  api.add(200, MERCHANT_ACTIVE);
+  await api.client().payments.merchants.retrieve("../balance");
+  assert.equal(api.last.url.href, `${MERCHANTS_URL}/..%2Fbalance`);
+  api.add(200, MERCHANT_UPDATED);
+  await api
+    .client()
+    .payments.merchants.update("mch x/y?z=#w", { name: "Otro" }, { apiKey: OTHER_KEY });
+  assert.equal(api.last.url.pathname, "/v1/payments/merchants/mch%20x%2Fy%3Fz%3D%23w");
+  assert.equal(api.last.url.search, "");
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  api.add(200, MERCHANT_INACTIVE);
+  await api.client().payments.merchants.deactivate("mch/../x");
+  assert.equal(api.last.url.pathname, "/v1/payments/merchants/mch%2F..%2Fx/deactivate");
+});
+
+for (const method of ["retrieve", "update", "deactivate", "reactivate"]) {
+  for (const [value, message] of [
+    ["", "merchantId no puede estar vacío."],
+    ["   ", "merchantId no puede estar vacío."],
+    [".", 'merchantId no puede ser "." ni "..".'],
+    ["..", 'merchantId no puede ser "." ni "..".'],
+  ]) {
+    test(`payments.merchants.${method} rechaza el id ${JSON.stringify(value)}`, async () => {
+      const api = new MockAPI();
+      // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+      const untyped = api.client().payments.merchants as any;
+      const error = await rejection(untyped[method](value, {}));
+      assert.ok(error instanceof RangeError);
+      assert.equal(error.message, message);
+      assert.deepEqual(api.requests, []);
+    });
+  }
+
+  test(`payments.merchants.${method}: el id tiene que ser un string`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().payments.merchants as any;
+    const merchant = Merchant.constructFrom(MERCHANT_ACTIVE);
+    let error = await rejection(untyped[method](1234, {}));
+    assert.ok(error instanceof TypeError);
+    assert.equal(error.message, "merchantId tiene que ser un string, no number.");
+    // El Merchant entero, en vez de su id.
+    error = await rejection(untyped[method](merchant, {}));
+    assert.ok(error instanceof TypeError);
+    assert.equal(error.message, "merchantId tiene que ser un string, no Merchant.");
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("payments.merchants.list con todos los filtros, en el orden del contrato", async () => {
+  const api = new MockAPI();
+  api.add(200, MERCHANT_LIST);
+  const page = await api.client().payments.merchants.list({
+    cursor: "c1",
+    limit: 50,
+    status: "inactive",
+  });
+  assert.equal(page.constructor, ListObject);
+  assert.deepEqual(
+    [...page].map((merchant) => merchant.constructor),
+    [Merchant, Merchant],
+  );
+  assert.deepEqual(
+    page.data.map((merchant) => [merchant.id, merchant.status]),
+    [
+      [MERCHANT_OTHER_ID, "inactive"],
+      [MERCHANT_ID, "active"],
+    ],
+  );
+  assert.equal(page.has_more, true);
+  assert.equal(page.next_cursor, MERCHANT_LIST.next_cursor);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.pathname], ["GET", "/v1/payments/merchants"]);
+  assert.equal(request.body, undefined);
+  assert.equal(request.headers.get("idempotency-key"), null);
+  // status, limit y cursor: el orden de la API.
+  assert.equal(request.url.search, "?status=inactive&limit=50&cursor=c1");
+});
+
+test("payments.merchants.list sin filtros pide la URL pelada", async () => {
+  const api = new MockAPI();
+  api.add(200, { ...MERCHANT_LIST, has_more: false, next_cursor: null });
+  await api.client().payments.merchants.list();
+  assert.equal(api.last.url.href, MERCHANTS_URL);
+  api.add(200, { ...MERCHANT_LIST, has_more: false, next_cursor: null });
+  await api.client().payments.merchants.list({ status: null, limit: undefined, cursor: null });
+  assert.equal(api.last.url.href, MERCHANTS_URL);
+});
+
+const MERCHANT_LIST_NAMES = "status, limit y cursor";
+
+const MERCHANT_LIST_INVALID: Array<
+  [string, unknown, typeof TypeError | typeof RangeError, string]
+> = [
+  [
+    "tax_id, que iría en la URL (puede ser un dato personal)",
+    { tax_id: MERCHANT_TAX_ID },
+    TypeError,
+    `payments.merchants.list no acepta "tax_id": los parámetros son ${MERCHANT_LIST_NAMES}.`,
+  ],
+  [
+    "created_gte, que la lista de merchants no tiene",
+    { created_gte: "2026-11-01T00:00:00-03:00" },
+    TypeError,
+    `payments.merchants.list no acepta "created_gte": los parámetros son ${MERCHANT_LIST_NAMES}.`,
+  ],
+  [
+    "params que no son un objeto",
+    "active",
+    TypeError,
+    `payments.merchants.list recibe un objeto con sus parámetros (${MERCHANT_LIST_NAMES}).`,
+  ],
+  ["limit con decimales", { limit: 1.5 }, TypeError, "limit no acepta un número con decimales."],
+  ["un boolean", { status: true }, TypeError, "status no puede ser un boolean."],
+];
+
+for (const [label, params, ErrorType, message] of MERCHANT_LIST_INVALID) {
+  test(`payments.merchants.list valida antes de mandar: ${label}`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().payments.merchants as any;
+    const error = await rejection(untyped.list(params));
+    assert.equal(error.constructor, ErrorType);
+    assert.equal(error.message, message);
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("payments.merchants.list: un status que la API no conoce llega y responde la API", async () => {
+  const api = new MockAPI();
+  const message = "status tiene que ser active o inactive.";
+  api.addError(400, "PARAMETER_INVALID", message, { field: "status" });
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const untyped = api.client().payments.merchants as any;
+  const error = await rejection(untyped.list({ status: "pending" }));
+  assert.ok(error instanceof InvalidRequestError);
+  assert.equal(error.param, "status");
+  assert.equal(error.message, message);
+  assert.equal(api.last.url.search, "?status=pending");
+});
+
+test("payments.merchants.update: el body en el orden del contrato y una Idempotency-Key generada", async () => {
+  const api = new MockAPI();
+  api.add(200, MERCHANT_UPDATED);
+  const merchant = await api.client().payments.merchants.update(MERCHANT_ID, {
+    descriptor: "Panadería Ejemplo Centro",
+    name: "Panadería Ejemplo Centro",
+  });
+  assert.equal(merchant.constructor, Merchant);
+  assert.equal(merchant.descriptor, "PANADERIA EJEMPLO CENTRO");
+  assert.equal(merchant.lastResponse?.httpStatus, 200);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.href], ["POST", `${MERCHANTS_URL}/${MERCHANT_ID}`]);
+  // name y descriptor: el orden de la API.
+  assert.equal(
+    request.body,
+    '{"name":"Panader\\u00eda Ejemplo Centro","descriptor":"Panader\\u00eda Ejemplo Centro"}',
+  );
+  assert.equal(request.headers.get("content-type"), "application/json");
+  const key = request.headers.get("idempotency-key") ?? "";
+  assert.match(key, UUID_V4);
+  assert.equal(merchant.lastResponse?.idempotencyKey, key);
+});
+
+test("payments.merchants.update manda solo lo que pasás, con tu idempotencyKey", async () => {
+  const api = new MockAPI();
+  const merchants = api.client().payments.merchants;
+  for (let index = 0; index < 4; index += 1) api.add(200, MERCHANT_UPDATED);
+  await merchants.update(MERCHANT_ID, { descriptor: "PANADERIA EJEMPLO CENTRO" });
+  assert.equal(api.last.body, '{"descriptor":"PANADERIA EJEMPLO CENTRO"}');
+  await merchants.update(
+    MERCHANT_ID,
+    { name: "Panadería Ejemplo Centro", descriptor: null },
+    { idempotencyKey: "cambio-1" },
+  );
+  assert.equal(api.last.body, '{"name":"Panader\\u00eda Ejemplo Centro"}');
+  assert.equal(api.last.headers.get("idempotency-key"), "cambio-1");
+  // Sin cambios: {} vuelve el merchant como está, igual que un nombre y un descriptor iguales.
+  const nothing: MerchantUpdateParams = { name: undefined, descriptor: undefined };
+  await merchants.update(MERCHANT_ID, nothing);
+  assert.equal(api.last.body, "{}");
+  await merchants.update(MERCHANT_ID, {});
+  assert.equal(api.last.body, "{}");
+  assert.equal(api.last.headers.get("content-type"), "application/json");
+  assert.equal(api.requests.length, 4);
+});
+
+const MERCHANT_UPDATE_NAMES = "name y descriptor";
+
+const MERCHANT_UPDATE_INVALID: Array<
+  [string, unknown, typeof TypeError | typeof RangeError, string | RegExp]
+> = [
+  [
+    "params que no son un objeto",
+    "PANADERIA EJEMPLO",
+    TypeError,
+    `payments.merchants.update recibe un objeto con sus parámetros (${MERCHANT_UPDATE_NAMES}).`,
+  ],
+  [
+    "tax_id, que no se cambia",
+    { tax_id: MERCHANT_TAX_ID },
+    TypeError,
+    `payments.merchants.update no acepta "tax_id": los parámetros son ${MERCHANT_UPDATE_NAMES}.`,
+  ],
+  [
+    "status, que se cambia con deactivate y reactivate",
+    { status: "inactive" },
+    TypeError,
+    `payments.merchants.update no acepta "status": los parámetros son ${MERCHANT_UPDATE_NAMES}.`,
+  ],
+  ["un name numérico", { name: 1042 }, TypeError, `${MERCHANT_NAME_TYPE} number.`],
+  [
+    "un descriptor que es un array",
+    { name: "Panadería Ejemplo", descriptor: ["PANADERIA"] },
+    TypeError,
+    `${MERCHANT_DESCRIPTOR_TYPE} un array.`,
+  ],
+  [
+    "la idempotencyKey entre los parámetros",
+    { name: "Otro", idempotencyKey: "k" },
+    TypeError,
+    /^payments\.merchants\.update no acepta idempotencyKey entre los parámetros: .*va en las opciones/,
+  ],
+];
+
+for (const [label, params, ErrorType, message] of MERCHANT_UPDATE_INVALID) {
+  test(`payments.merchants.update valida antes de mandar: ${label}`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().payments.merchants as any;
+    const error = await rejection(untyped.update(MERCHANT_ID, params));
+    assert.equal(error.constructor, ErrorType);
+    if (typeof message === "string") assert.equal(error.message, message);
+    else assert.match(error.message, message);
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("payments.merchants.update: los errores, con su clase y sin reintentos", async () => {
+  const api = new MockAPI();
+  const merchants = api.client().payments.merchants;
+  // Uno inactive (también si lo desactivó Raya) no se actualiza.
+  api.addError(409, "MERCHANT_STATUS_CONFLICT", MERCHANT_STATUS_MESSAGE, {
+    status: "inactive",
+    deactivated_by: "raya",
+  });
+  let error = await rejection(
+    merchants.update(MERCHANT_ID, { name: "Otro" }, { idempotencyKey: "u-1" }),
+  );
+  assert.ok(error instanceof ConflictError);
+  assert.ok(!(error instanceof IdempotencyError));
+  assert.equal(error.code, "MERCHANT_STATUS_CONFLICT");
+  assert.equal(error.message, MERCHANT_STATUS_MESSAGE);
+  assert.deepEqual(error.data, { status: "inactive", deactivated_by: "raya" });
+  assert.equal(error.idempotencyKey, "u-1");
+  // El banco no aceptó el descriptor nuevo: no cambia nada, tampoco el nombre.
+  api.addError(422, "DESCRIPTOR_REJECTED", DESCRIPTOR_REJECTED_MESSAGE, { field: "descriptor" });
+  error = await rejection(merchants.update(MERCHANT_ID, { descriptor: "OTRO NOMBRE" }));
+  assert.ok(error instanceof UnprocessableEntityError);
+  assert.equal(error.code, "DESCRIPTOR_REJECTED");
+  assert.deepEqual(error.data, { field: "descriptor" });
+  // El banco no respondió: Retry-After de 120 s, sin reintentos.
+  api.addError(503, "BANK_UNAVAILABLE", BANK_UNAVAILABLE_MESSAGE, null, {
+    headers: { "Retry-After": "120" },
+  });
+  error = await rejection(merchants.update(MERCHANT_ID, { descriptor: "OTRO NOMBRE" }));
+  assert.ok(error instanceof APIError);
+  assert.equal(error.code, "BANK_UNAVAILABLE");
+  assert.equal(error.retryAfter, 120);
+  // Un nombre bloqueado: 400 en descriptor.
+  const blocked = "No podés usar ese descriptor. Si tenés dudas, escribinos a soporte@raya.cash.";
+  api.addError(400, "PARAMETER_INVALID", blocked, { field: "descriptor" });
+  error = await rejection(merchants.update(MERCHANT_ID, { descriptor: "OTRO NOMBRE" }));
+  assert.ok(error instanceof InvalidRequestError);
+  assert.equal(error.param, "descriptor");
+  assert.equal(error.message, blocked);
+  api.addError(404, "MERCHANT_NOT_FOUND", MERCHANT_NOT_FOUND_MESSAGE);
+  error = await rejection(merchants.update(MERCHANT_ID, { name: "Otro" }));
+  assert.ok(error instanceof NotFoundError);
+  assert.equal(error.code, "MERCHANT_NOT_FOUND");
+  assert.equal(api.requests.length, 5);
+});
+
+const MERCHANT_ACTIONS: Array<["deactivate" | "reactivate", Record<string, unknown>]> = [
+  ["deactivate", MERCHANT_INACTIVE],
+  ["reactivate", MERCHANT_ACTIVE],
+];
+
+for (const [action, response] of MERCHANT_ACTIONS) {
+  test(`payments.merchants.${action} va sin body y con una Idempotency-Key generada`, async () => {
+    const api = new MockAPI();
+    api.add(200, response);
+    const merchant = await api.client().payments.merchants[action](MERCHANT_ID);
+    const request = api.last;
+    assert.deepEqual(
+      [request.method, request.url.href],
+      ["POST", `${MERCHANTS_URL}/${MERCHANT_ID}/${action}`],
+    );
+    assert.equal(request.body, undefined); // sin body, como un reembolso
+    assert.equal(request.headers.get("content-type"), null);
+    assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+    const key = request.headers.get("idempotency-key") ?? "";
+    assert.match(key, UUID_V4);
+    assert.equal(merchant.lastResponse?.idempotencyKey, key);
+    assert.equal(merchant.constructor, Merchant);
+    assert.equal(merchant.status, response.status);
+    assert.equal(merchant.deactivated_by, response.deactivated_by);
+  });
+
+  test(`payments.merchants.${action} con tu idempotencyKey`, async () => {
+    const api = new MockAPI();
+    api.add(200, response);
+    const merchant = await api
+      .client()
+      .payments.merchants[action](MERCHANT_ID, { idempotencyKey: `${action}-1` });
+    assert.equal(api.last.headers.get("idempotency-key"), `${action}-1`);
+    assert.equal(merchant.lastResponse?.idempotencyKey, `${action}-1`);
+  });
+}
+
+test("payments.merchants.reactivate: uno que desactivó Raya da MERCHANT_STATUS_CONFLICT, sin reintentos", async () => {
+  const api = new MockAPI();
+  api.addError(409, "MERCHANT_STATUS_CONFLICT", MERCHANT_STATUS_MESSAGE, {
+    status: "inactive",
+    deactivated_by: "raya",
+  });
+  const error = await rejection(api.client().payments.merchants.reactivate(MERCHANT_ID));
+  assert.ok(error instanceof ConflictError);
+  assert.equal(error.code, "MERCHANT_STATUS_CONFLICT");
+  assert.deepEqual(error.data, { status: "inactive", deactivated_by: "raya" });
+  assert.equal(api.requests.length, 1); // un 409 que no es de idempotencia no se reintenta
+});
+
+test("payments.merchants: sin clave propia, cada create, update y acción genera la suya", async () => {
+  const api = new MockAPI();
+  const merchants = api.client().payments.merchants;
+  api.add(201, MERCHANT_ACTIVE);
+  api.add(201, MERCHANT_ACTIVE);
+  api.add(200, MERCHANT_UPDATED);
+  api.add(200, MERCHANT_INACTIVE);
+  api.add(200, MERCHANT_ACTIVE);
+  const results = [
+    await merchants.create(MERCHANT_PARAMS),
+    await merchants.create(MERCHANT_PARAMS),
+    await merchants.update(MERCHANT_ID, { name: "Panadería Ejemplo Centro" }),
+    await merchants.deactivate(MERCHANT_ID),
+    await merchants.reactivate(MERCHANT_ID),
+  ];
+  const keys = api.requests.map((request) => request.headers.get("idempotency-key") ?? "");
+  for (const key of keys) assert.match(key, UUID_V4);
+  assert.equal(new Set(keys).size, 5);
+  assert.deepEqual(
+    results.map((merchant) => merchant.lastResponse?.idempotencyKey),
+    keys,
+  );
+});
+
+test("payments.merchants: las opciones se validan antes de mandar y los GET no llevan Idempotency-Key", async () => {
+  const api = new MockAPI();
+  const merchants = api.client().payments.merchants;
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const untyped = merchants as any;
+  let error = await rejection(
+    merchants.create(MERCHANT_PARAMS, { idempotencyKey: "con espacios" }),
+  );
+  assert.ok(error instanceof RangeError);
+  assert.match(error.message, /^idempotencyKey tiene que tener de 1 a 255 caracteres/);
+  error = await rejection(untyped.deactivate(MERCHANT_ID, { idempotency_key: "k" }));
+  assert.ok(error instanceof TypeError);
+  assert.match(error.message, /¿quisiste decir idempotencyKey\?/);
+  // Las acciones van sin body: el segundo argumento son las opciones.
+  error = await rejection(untyped.reactivate(MERCHANT_ID, { name: "x" }));
+  assert.ok(error instanceof TypeError);
+  assert.match(error.message, /^options no acepta "name"/);
+  for (const call of [
+    () => untyped.retrieve(MERCHANT_ID, { idempotencyKey: "k" }),
+    () => untyped.list({ status: "active" }, { idempotencyKey: "k" }),
+  ]) {
+    error = await rejection(call());
+    assert.ok(error instanceof RangeError);
+    assert.equal(error.message, "La Idempotency-Key solo va en los POST.");
+  }
+  assert.deepEqual(api.requests, []);
+});
+
+test("payments.create con merchant: va último en el body y el pago lo trae", async () => {
+  const api = new MockAPI();
+  api.add(201, PAYMENT_WITH_MERCHANT);
+  const payment = await api.client().payments.create(
+    {
+      merchant: MERCHANT_ID,
+      amount: 15000,
+      description: "Pedido #1042",
+      metadata: { cliente_id: "8812" },
+    },
+    { idempotencyKey: "pedido-1042-pago" },
+  );
+  assert.equal(payment.constructor, Payment);
+  assert.equal(payment.merchant, MERCHANT_ID);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.pathname], ["POST", "/v1/payments"]);
+  // El orden de publicapi/payment_params.py: merchant va al final.
+  assert.equal(
+    request.body,
+    `{"amount":15000,"description":"Pedido #1042","metadata":{"cliente_id":"8812"},"merchant":"${MERCHANT_ID}"}`,
+  );
+  assert.equal(request.headers.get("idempotency-key"), "pedido-1042-pago");
+});
+
+test("payments.create sin merchant (o con merchant en null) manda el body de siempre", async () => {
+  const api = new MockAPI();
+  const client = api.client();
+  api.add(201, PAYMENT_PENDING);
+  api.add(201, PAYMENT_PENDING);
+  const first = await client.payments.create({ amount: 15000 });
+  assert.equal(api.last.body, '{"amount":15000}');
+  await client.payments.create({ amount: 15000, merchant: null });
+  assert.equal(api.last.body, '{"amount":15000}');
+  // El pago sin merchant lo trae en null.
+  assert.equal(first.merchant, null);
+});
+
+test("payments.create valida merchant antes de mandar: el id, no el Merchant", async () => {
+  const api = new MockAPI();
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const untyped = api.client().payments as any;
+  const merchant = Merchant.constructFrom(MERCHANT_ACTIVE);
+  for (const [value, type] of [
+    [merchant, "Merchant"],
+    [{ id: MERCHANT_ID }, "un objeto"],
+    [1234, "number"],
+    [[MERCHANT_ID], "un array"],
+  ]) {
+    const error = await rejection(untyped.create({ amount: 15000, merchant: value }));
+    assert.ok(error instanceof TypeError);
+    assert.equal(
+      error.message,
+      `merchant tiene que ser un string con el id de un merchant (mch_…), no ${type}.`,
+    );
+  }
+  assert.deepEqual(api.requests, []);
+});
+
+test("payments.create con merchant: lo demás lo responde la API", async () => {
+  const api = new MockAPI();
+  const payments = api.client().payments;
+  // Un id con otro formato viaja tal cual y la API responde en merchant.
+  const format =
+    "merchant tiene que ser el id de un merchant: mch_ seguido de 24 letras y números.";
+  api.addError(400, "PARAMETER_INVALID", format, { field: "merchant" });
+  let error = await rejection(payments.create({ amount: 15000, merchant: "mch_corto" }));
+  assert.ok(error instanceof InvalidRequestError);
+  assert.equal(error.param, "merchant");
+  assert.equal(error.message, format);
+  assert.equal(api.last.body, '{"amount":15000,"merchant":"mch_corto"}');
+  // Uno que no existe o no es tuyo: NotFoundError en merchant.
+  api.addError(404, "MERCHANT_NOT_FOUND", MERCHANT_NOT_FOUND_MESSAGE, { field: "merchant" });
+  error = await rejection(payments.create({ amount: 15000, merchant: MERCHANT_OTHER_ID }));
+  assert.ok(error instanceof NotFoundError);
+  assert.equal(error.code, "MERCHANT_NOT_FOUND");
+  assert.equal(error.param, "merchant");
+  // Uno desactivado no acepta pagos nuevos.
+  api.addError(409, "MERCHANT_STATUS_CONFLICT", MERCHANT_STATUS_MESSAGE, {
+    status: "inactive",
+    deactivated_by: "account",
+  });
+  error = await rejection(payments.create({ amount: 15000, merchant: MERCHANT_ID }));
+  assert.ok(error instanceof ConflictError);
+  assert.equal(error.code, "MERCHANT_STATUS_CONFLICT");
+  assert.deepEqual(error.data, { status: "inactive", deactivated_by: "account" });
+  // Una cuenta que todavía no tiene merchants.
+  api.addError(
+    403,
+    "API_NOT_ENABLED",
+    "La API todavía no está habilitada para tu cuenta. Escribinos a soporte@raya.cash.",
+  );
+  error = await rejection(payments.create({ amount: 15000, merchant: MERCHANT_ID }));
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "API_NOT_ENABLED");
+  assert.equal(api.requests.length, 4); // los 4xx no se reintentan
+});
+
+test("payments.retrieve de un pago de antes de que existiera merchant: sin la clave", async () => {
+  const api = new MockAPI();
+  api.add(200, PAYMENT_SUCCEEDED_WITHOUT_MERCHANT);
+  const payment = await api.client().payments.retrieve(PAYMENT_ID);
+  assert.equal(payment.constructor, Payment);
+  assert.equal(payment.merchant, undefined);
+  assert.equal(Object.hasOwn(payment, "merchant"), false);
+  assert.equal(payment.merchant ?? null, null);
+  assert.deepEqual(payment.toJSON(), PAYMENT_SUCCEEDED_WITHOUT_MERCHANT);
+  api.add(200, PAYMENT_SUCCEEDED);
+  assert.equal((await api.client().payments.retrieve(PAYMENT_ID)).merchant, null);
+});
+
+test("en un sandbox, payments.merchants es el mismo endpoint, con la clave secreta de prueba", async () => {
+  const api = new MockAPI();
+  const client = api.client(SANDBOX_SECRET_KEY);
+  api.add(201, SANDBOX_MERCHANT);
+  api.add(201, SANDBOX_PAYMENT_WITH_MERCHANT);
+  api.add(200, { ...SANDBOX_MERCHANT, status: "inactive", deactivated_by: "account" });
+  const merchant = await client.payments.merchants.create(MERCHANT_PARAMS);
+  assert.equal(merchant.constructor, Merchant);
+  assert.equal(merchant.id, SANDBOX_MERCHANT_ID);
+  const payment = await client.payments.create({ amount: 15000, merchant: merchant.id });
+  assert.equal(payment.merchant, SANDBOX_MERCHANT_ID);
+  // El mismo CVU de prueba que los demás pagos del sandbox: nunca transfieras plata.
+  assert.match(payment.bank_transfer.cvu, /^00000002\d{14}$/);
+  assert.equal(payment.bank_transfer.alias, "sandbox.no.transferir");
+  const inactive = await client.payments.merchants.deactivate(merchant.id);
+  assert.equal(inactive.deactivated_by, "account");
+  // La misma URL que en tu cuenta real: la clave decide el entorno.
+  assert.deepEqual(
+    api.requests.map((request) => [
+      request.method,
+      request.url.href,
+      request.headers.get("authorization"),
+    ]),
+    [
+      ["POST", MERCHANTS_URL, `Bearer ${SANDBOX_SECRET_KEY}`],
+      ["POST", "https://api.raya.cash/v1/payments", `Bearer ${SANDBOX_SECRET_KEY}`],
+      [
+        "POST",
+        `${MERCHANTS_URL}/${SANDBOX_MERCHANT_ID}/deactivate`,
+        `Bearer ${SANDBOX_SECRET_KEY}`,
+      ],
+    ],
+  );
+  assert.equal(api.requests[1]?.body, `{"amount":15000,"merchant":"${SANDBOX_MERCHANT_ID}"}`);
+});
+
+test("un mch_ del sandbox no existe en tu cuenta real: MERCHANT_NOT_FOUND", async () => {
+  const api = new MockAPI();
+  api.addError(404, "MERCHANT_NOT_FOUND", MERCHANT_NOT_FOUND_MESSAGE, { field: "merchant" });
+  const error = await rejection(
+    api.client().payments.create({ amount: 15000, merchant: SANDBOX_MERCHANT_ID }),
+  );
+  assert.ok(error instanceof NotFoundError);
+  assert.equal(error.param, "merchant");
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
 });
 
 // --- Sandbox: test helpers --------------------------------------------------------------------

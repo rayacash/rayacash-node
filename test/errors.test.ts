@@ -21,7 +21,7 @@ import { isolate } from "./helpers.ts";
 
 isolate();
 
-// Los 60 códigos del contrato (api.md › Códigos de error), en el orden de
+// Los 65 códigos del contrato (api.md › Códigos de error), en el orden de
 // publicapi/tests_catalog.py de la API, con los 3 del sandbox: SANDBOX_NOT_SUPPORTED (una
 // credencial de prueba en un endpoint que todavía no está disponible en el sandbox, como Identidad,
 // Raya PSP o el Facturador) y SANDBOX_ONLY (una credencial real en /v1/test/*), después de
@@ -32,7 +32,13 @@ isolate();
 // CUSTOMER_STATUS_CONFLICT (409), y CUSTOMER_INSUFFICIENT_BALANCE, CUSTOMER_DATA_MISMATCH y
 // TAX_ID_NOT_REGISTERED (422). Los 2 del Facturador van justo después de los de Raya PSP de su
 // HTTP: FACTURADOR_NOT_READY (403, con el motivo en data.reason) después de PSP_NOT_ACTIVATED, e
-// INVOICE_NOT_FOUND (404) después de CUSTOMER_NOT_FOUND.
+// INVOICE_NOT_FOUND (404) después de CUSTOMER_NOT_FOUND. Los 2 de las claves restringidas van al
+// final del bloque 403, después de FACTURADOR_NOT_READY: API_KEY_IP_NOT_ALLOWED (una request desde
+// una IP que la clave no permite, con la IP en data.ip) y API_KEY_DESTINATION_NOT_ALLOWED (una
+// transferencia a otro titular con una clave que solo transfiere al mismo titular). Los 3 de los
+// merchants van al final de su bloque de HTTP: MERCHANT_NOT_FOUND (404) después de
+// INVOICE_NOT_FOUND, MERCHANT_STATUS_CONFLICT (409) después de CUSTOMER_STATUS_CONFLICT y
+// DESCRIPTOR_REJECTED (422) después de TAX_ID_NOT_REGISTERED.
 const CATALOG: Array<[string, number, typeof RayaError]> = [
   ["INVALID_JSON", 400, InvalidRequestError],
   ["PARAMETER_MISSING", 400, InvalidRequestError],
@@ -61,6 +67,8 @@ const CATALOG: Array<[string, number, typeof RayaError]> = [
   ["IDENTITY_NOT_ACTIVATED", 403, PermissionDeniedError],
   ["PSP_NOT_ACTIVATED", 403, PermissionDeniedError],
   ["FACTURADOR_NOT_READY", 403, PermissionDeniedError],
+  ["API_KEY_IP_NOT_ALLOWED", 403, PermissionDeniedError],
+  ["API_KEY_DESTINATION_NOT_ALLOWED", 403, PermissionDeniedError],
   ["TRANSFER_NOT_FOUND", 404, NotFoundError],
   ["PAYMENT_NOT_FOUND", 404, NotFoundError],
   ["NOT_FOUND", 404, NotFoundError],
@@ -70,6 +78,7 @@ const CATALOG: Array<[string, number, typeof RayaError]> = [
   ["VERIFICATION_NOT_FOUND", 404, NotFoundError],
   ["CUSTOMER_NOT_FOUND", 404, NotFoundError],
   ["INVOICE_NOT_FOUND", 404, NotFoundError],
+  ["MERCHANT_NOT_FOUND", 404, NotFoundError],
   ["METHOD_NOT_ALLOWED", 405, InvalidRequestError],
   ["IDEMPOTENCY_KEY_REUSED", 409, IdempotencyError],
   ["IDEMPOTENCY_KEY_IN_USE", 409, IdempotencyError],
@@ -78,6 +87,7 @@ const CATALOG: Array<[string, number, typeof RayaError]> = [
   ["VERIFICATION_NOT_CANCELABLE", 409, ConflictError],
   ["CUSTOMER_ALREADY_EXISTS", 409, ConflictError],
   ["CUSTOMER_STATUS_CONFLICT", 409, ConflictError],
+  ["MERCHANT_STATUS_CONFLICT", 409, ConflictError],
   ["REQUEST_TOO_LARGE", 413, InvalidRequestError],
   ["INSUFFICIENT_BALANCE", 422, UnprocessableEntityError],
   ["LIMIT_EXCEEDED", 422, UnprocessableEntityError],
@@ -88,6 +98,7 @@ const CATALOG: Array<[string, number, typeof RayaError]> = [
   ["CUSTOMER_INSUFFICIENT_BALANCE", 422, UnprocessableEntityError],
   ["CUSTOMER_DATA_MISMATCH", 422, UnprocessableEntityError],
   ["TAX_ID_NOT_REGISTERED", 422, UnprocessableEntityError],
+  ["DESCRIPTOR_REJECTED", 422, UnprocessableEntityError],
   ["RATE_LIMITED", 429, RateLimitError],
   ["INTERNAL_ERROR", 500, APIError],
   ["BANK_UNAVAILABLE", 503, APIError],
@@ -110,9 +121,9 @@ function makeError(
   });
 }
 
-test("el catálogo tiene los 60 códigos", () => {
-  assert.equal(CATALOG.length, 60);
-  assert.equal(new Set(CATALOG.map(([code]) => code)).size, 60);
+test("el catálogo tiene los 65 códigos", () => {
+  assert.equal(CATALOG.length, 65);
+  assert.equal(new Set(CATALOG.map(([code]) => code)).size, 65);
 });
 
 // Un código nuevo se suma en la posición de publicapi/tests_catalog.py: los tramos que más se
@@ -121,7 +132,7 @@ test("el catálogo va en el orden de la API", () => {
   const codes = CATALOG.map(([code]) => code);
   const run = (first: string, length: number) =>
     codes.slice(codes.indexOf(first), codes.indexOf(first) + length);
-  assert.deepEqual(run("APP_DISABLED", 7), [
+  assert.deepEqual(run("APP_DISABLED", 9), [
     "APP_DISABLED",
     "SANDBOX_NOT_SUPPORTED",
     "SANDBOX_ONLY",
@@ -129,8 +140,10 @@ test("el catálogo va en el orden de la API", () => {
     "IDENTITY_NOT_ACTIVATED",
     "PSP_NOT_ACTIVATED",
     "FACTURADOR_NOT_READY",
+    "API_KEY_IP_NOT_ALLOWED",
+    "API_KEY_DESTINATION_NOT_ALLOWED",
   ]);
-  assert.deepEqual(run("TRANSFER_NOT_FOUND", 9), [
+  assert.deepEqual(run("TRANSFER_NOT_FOUND", 10), [
     "TRANSFER_NOT_FOUND",
     "PAYMENT_NOT_FOUND",
     "NOT_FOUND",
@@ -140,6 +153,7 @@ test("el catálogo va en el orden de la API", () => {
     "VERIFICATION_NOT_FOUND",
     "CUSTOMER_NOT_FOUND",
     "INVOICE_NOT_FOUND",
+    "MERCHANT_NOT_FOUND",
   ]);
   const statuses = CATALOG.map(([, status]) => status);
   assert.deepEqual(
@@ -256,6 +270,155 @@ for (const [code, status, ErrorType, message, data] of [...PSP_ERRORS, ...FACTUR
     }
   });
 }
+
+// Los 2 de las claves restringidas, con el mensaje textual de la API y la data que manda cada uno:
+// API_KEY_IP_NOT_ALLOWED trae la IP que vio la API en data.ip (o data null, si no la pudo
+// determinar) y API_KEY_DESTINATION_NOT_ALLOWED, data null. La IP es de documentación.
+const RESTRICTED_KEY_ERRORS: Array<
+  [string, number, typeof RayaError, string, Record<string, unknown> | null]
+> = [
+  [
+    "API_KEY_IP_NOT_ALLOWED",
+    403,
+    PermissionDeniedError,
+    "Esta clave de API no acepta requests desde esta IP. Revisá sus IPs permitidas en " +
+      "Developers › API Keys.",
+    { ip: "203.0.113.7" },
+  ],
+  [
+    "API_KEY_IP_NOT_ALLOWED",
+    403,
+    PermissionDeniedError,
+    "Esta clave de API no acepta requests desde esta IP. Revisá sus IPs permitidas en " +
+      "Developers › API Keys.",
+    null,
+  ],
+  [
+    "API_KEY_DESTINATION_NOT_ALLOWED",
+    403,
+    PermissionDeniedError,
+    "Esta clave de API solo puede transferir a cuentas del mismo titular.",
+    null,
+  ],
+];
+
+test("los 2 de las claves restringidas están en el catálogo, después de FACTURADOR_NOT_READY", () => {
+  for (const [code, status, ErrorType] of RESTRICTED_KEY_ERRORS) {
+    assert.ok(
+      CATALOG.some(([c, s, t]) => c === code && s === status && t === ErrorType),
+      code,
+    );
+  }
+  const codes = CATALOG.map(([code]) => code);
+  assert.equal(codes.indexOf("API_KEY_IP_NOT_ALLOWED"), codes.indexOf("FACTURADOR_NOT_READY") + 1);
+  assert.equal(
+    codes.indexOf("API_KEY_DESTINATION_NOT_ALLOWED"),
+    codes.indexOf("API_KEY_IP_NOT_ALLOWED") + 1,
+  );
+});
+
+for (const [code, status, ErrorType, message, data] of RESTRICTED_KEY_ERRORS) {
+  test(`${code} con data ${JSON.stringify(data)}: ${ErrorType.name}, con su mensaje`, () => {
+    const error = makeError(status, { error: { code, message, data } }, {}, "key-restricted");
+    assert.equal(error.constructor, ErrorType);
+    assert.equal(error.code, code);
+    assert.equal(error.httpStatus, status);
+    assert.equal(error.message, message);
+    assert.deepEqual(error.data, data);
+    assert.equal(error.idempotencyKey, "key-restricted");
+    assert.equal(error.retryAfter, null);
+  });
+}
+
+// Los 3 de los merchants, con el mensaje textual de la API y la data que manda cada uno:
+// MERCHANT_NOT_FOUND trae data null (o data.field en merchant, en payments.create),
+// MERCHANT_STATUS_CONFLICT el status y quién lo desactivó, y DESCRIPTOR_REJECTED, data.field en
+// descriptor.
+const MERCHANT_NOT_FOUND_MESSAGE = "No encontramos ese merchant.";
+const MERCHANT_STATUS_CONFLICT_MESSAGE =
+  "El merchant no está en un estado que permita esta operación. Revisá su status.";
+const MERCHANT_ERRORS: Array<
+  [string, number, typeof RayaError, string, Record<string, unknown> | null]
+> = [
+  ["MERCHANT_NOT_FOUND", 404, NotFoundError, MERCHANT_NOT_FOUND_MESSAGE, null],
+  ["MERCHANT_NOT_FOUND", 404, NotFoundError, MERCHANT_NOT_FOUND_MESSAGE, { field: "merchant" }],
+  [
+    "MERCHANT_STATUS_CONFLICT",
+    409,
+    ConflictError,
+    MERCHANT_STATUS_CONFLICT_MESSAGE,
+    { status: "inactive", deactivated_by: "account" },
+  ],
+  [
+    "MERCHANT_STATUS_CONFLICT",
+    409,
+    ConflictError,
+    MERCHANT_STATUS_CONFLICT_MESSAGE,
+    { status: "inactive", deactivated_by: "raya" },
+  ],
+  [
+    "DESCRIPTOR_REJECTED",
+    422,
+    UnprocessableEntityError,
+    "El banco no aceptó el descriptor. Probá con otro.",
+    { field: "descriptor" },
+  ],
+];
+
+test("los 3 de los merchants están en el catálogo, al final de su bloque de HTTP", () => {
+  for (const [code, status, ErrorType] of MERCHANT_ERRORS) {
+    assert.ok(
+      CATALOG.some(([c, s, t]) => c === code && s === status && t === ErrorType),
+      code,
+    );
+  }
+  const codes = CATALOG.map(([code]) => code);
+  assert.equal(codes.indexOf("MERCHANT_NOT_FOUND"), codes.indexOf("INVOICE_NOT_FOUND") + 1);
+  assert.equal(
+    codes.indexOf("MERCHANT_STATUS_CONFLICT"),
+    codes.indexOf("CUSTOMER_STATUS_CONFLICT") + 1,
+  );
+  assert.equal(codes.indexOf("DESCRIPTOR_REJECTED"), codes.indexOf("TAX_ID_NOT_REGISTERED") + 1);
+  // Cada uno cierra su bloque: el siguiente ya es de otro HTTP.
+  for (const code of ["MERCHANT_NOT_FOUND", "MERCHANT_STATUS_CONFLICT", "DESCRIPTOR_REJECTED"]) {
+    const index = codes.indexOf(code);
+    assert.notEqual(CATALOG[index + 1]?.[1], CATALOG[index]?.[1], code);
+  }
+});
+
+for (const [code, status, ErrorType, message, data] of MERCHANT_ERRORS) {
+  test(`${code} con data ${JSON.stringify(data)}: ${ErrorType.name}, con su mensaje`, () => {
+    const error = makeError(status, { error: { code, message, data } }, {}, "key-merchant");
+    assert.equal(error.constructor, ErrorType);
+    assert.equal(error.code, code);
+    assert.equal(error.httpStatus, status);
+    assert.equal(error.message, message);
+    assert.deepEqual(error.data, data);
+    assert.equal(error.idempotencyKey, "key-merchant");
+    assert.equal(error.retryAfter, null);
+    if (error instanceof InvalidRequestError) {
+      assert.equal(error.param, (data?.field as string | undefined) ?? null);
+    }
+  });
+}
+
+test("BANK_UNAVAILABLE de un merchant trae retryAfter en 120: el SDK no lo reintenta solo", () => {
+  const error = makeError(
+    503,
+    {
+      error: {
+        code: "BANK_UNAVAILABLE",
+        message: "No pudimos completar la operación. Probá de nuevo en unos minutos.",
+        data: null,
+      },
+    },
+    { "Retry-After": "120" },
+    "key-merchant",
+  );
+  assert.equal(error.constructor, APIError);
+  assert.equal(error.retryAfter, 120);
+  assert.equal(error.idempotencyKey, "key-merchant");
+});
 
 for (const [code, status, ErrorType] of CATALOG) {
   test(`${code} (${status}) es ${ErrorType.name}`, () => {
