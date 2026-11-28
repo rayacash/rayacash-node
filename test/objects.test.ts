@@ -10,6 +10,7 @@ import {
   IdentityVerificationFiles,
   Invoice,
   ListObject,
+  Merchant,
   OAuthToken,
   Payment,
   PspBalance,
@@ -40,10 +41,19 @@ import {
   INVOICE_PENDING,
   INVOICE_REJECTED,
   INVOICE_TYPE_C_ISSUED,
+  MERCHANT_ACTIVE,
+  MERCHANT_DEACTIVATED_BY_RAYA,
+  MERCHANT_ID,
+  MERCHANT_INACTIVE,
+  MERCHANT_LIST,
+  MERCHANT_OTHER_INACTIVE,
+  MERCHANT_UPDATED,
   OAUTH_TOKEN,
   ORDER_SUCCEEDED,
   PAYMENT_PENDING,
   PAYMENT_SUCCEEDED,
+  PAYMENT_SUCCEEDED_WITHOUT_MERCHANT,
+  PAYMENT_WITH_MERCHANT,
   PAYOUT_COMPLETED,
   PAYOUT_PENDING,
   PSP_BALANCE,
@@ -61,6 +71,7 @@ import {
   SANDBOX_ACCESS_TOKEN,
   SANDBOX_ORDER_SUCCEEDED,
   SANDBOX_PAYMENT_SUCCEEDED,
+  SANDBOX_PAYMENT_WITH_MERCHANT,
   TRANSFER_INBOUND,
   TRANSFER_LIST,
   USER,
@@ -771,6 +782,169 @@ test("Invoice.constructFrom arma una factura sin respuesta HTTP", () => {
   assert.equal(invoice.lastResponse, null);
   // Sin object, constructFrom igual arma la clase que lo llama.
   assert.equal(Invoice.constructFrom({ id: INVOICE_ID }).constructor, Invoice);
+});
+
+// --- Merchants --------------------------------------------------------------------------------
+
+// Las 8 claves de un merchant, en el orden en que las manda la API.
+const MERCHANT_KEYS = [
+  "id",
+  "object",
+  "name",
+  "descriptor",
+  "tax_id",
+  "status",
+  "deactivated_by",
+  "created_at",
+];
+
+// Las 19 claves de un pago con la clave secreta (y en los webhooks payment.*), con merchant justo
+// después de payer.
+const PAYMENT_KEYS = [
+  "id",
+  "object",
+  "status",
+  "amount",
+  "amount_received",
+  "currency",
+  "description",
+  "external_reference",
+  "bank_transfer",
+  "checkout_url",
+  "return_url",
+  "payer",
+  "merchant",
+  "failure_code",
+  "metadata",
+  "expires_at",
+  "paid_at",
+  "refunded_at",
+  "created_at",
+];
+
+test("un merchant es su clase, con acceso por propiedad", () => {
+  const merchant = convert(MERCHANT_ACTIVE);
+  assert.equal(merchant.constructor, Merchant);
+  assert.equal(Merchant.OBJECT_NAME, "merchant");
+  assert.equal(merchant instanceof RayaObject, true); // sin assert.ok: el instanceof achicaría el any
+  assert.equal(merchant.id, MERCHANT_ID);
+  assert.equal(merchant.descriptor, "PANADERIA EJEMPLO");
+  assert.equal(merchant.status, "active");
+  assert.equal(merchant.deactivated_by, null);
+  const inactive = convert(MERCHANT_INACTIVE);
+  assert.deepEqual([inactive.status, inactive.deactivated_by], ["inactive", "account"]);
+  const byRaya = convert(MERCHANT_DEACTIVATED_BY_RAYA);
+  assert.deepEqual([byRaya.status, byRaya.deactivated_by], ["inactive", "raya"]);
+});
+
+test("un merchant queda como el JSON crudo y en su orden (8 claves)", () => {
+  assert.equal(MERCHANT_KEYS.length, 8);
+  for (const fixture of [
+    MERCHANT_ACTIVE,
+    MERCHANT_UPDATED,
+    MERCHANT_INACTIVE,
+    MERCHANT_DEACTIVATED_BY_RAYA,
+    MERCHANT_OTHER_INACTIVE,
+  ]) {
+    const merchant = convert(fixture);
+    assert.deepEqual(JSON.parse(JSON.stringify(merchant)), fixture);
+    assert.deepEqual(merchant.toJSON(), fixture);
+    assert.deepEqual({ ...merchant }, fixture);
+    assert.deepEqual(Object.keys(merchant), MERCHANT_KEYS);
+  }
+});
+
+test("un merchant conserva los campos desconocidos, y sus métodos no son campos", () => {
+  const merchant = convert({
+    ...MERCHANT_ACTIVE,
+    external_reference: "cliente-8812",
+    otro: [{ object: "algo_nuevo", x: 2 }],
+  });
+  assert.equal(merchant.constructor, Merchant);
+  assert.equal(merchant.external_reference, "cliente-8812");
+  assert.equal(merchant.otro[0].constructor, RayaObject);
+  assert.equal(merchant.otro[0].x, 2);
+  // update, deactivate y reactivate son de la clase: ni el JSON ni el spread los traen.
+  for (const method of ["update", "deactivate", "reactivate"]) {
+    assert.equal(typeof merchant[method], "function", method);
+    assert.equal(Object.hasOwn(merchant, method), false, method);
+  }
+  assert.deepEqual(Object.keys(merchant), [...MERCHANT_KEYS, "external_reference", "otro"]);
+});
+
+test("console.log de un merchant muestra la clase y los campos, no el cliente ni la respuesta", () => {
+  const shown = util.inspect(convert(MERCHANT_ACTIVE));
+  assert.ok(shown.startsWith("Merchant {"));
+  assert.match(shown, /descriptor: 'PANADERIA EJEMPLO'/);
+  assert.doesNotMatch(shown, /lastResponse|requestor/);
+});
+
+test("una lista de merchants hidrata cada elemento con su clase", () => {
+  const page = convert(MERCHANT_LIST);
+  assert.equal(page.constructor, ListObject);
+  assert.deepEqual(
+    [...page].map((merchant: Merchant) => merchant.constructor),
+    [Merchant, Merchant],
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(page)), MERCHANT_LIST);
+});
+
+test("Merchant.constructFrom arma un merchant sin respuesta HTTP", () => {
+  const merchant = Merchant.constructFrom({
+    object: "merchant",
+    id: MERCHANT_ID,
+    status: "active",
+  });
+  assert.equal(merchant.constructor, Merchant);
+  assert.equal(merchant.status, "active");
+  assert.equal(merchant.lastResponse, null);
+  // Sin object, constructFrom igual arma la clase que lo llama.
+  assert.equal(Merchant.constructFrom({ id: MERCHANT_ID }).constructor, Merchant);
+});
+
+test("un pago trae merchant justo después de payer: las 19 claves en el orden de la API", () => {
+  for (const fixture of [
+    PAYMENT_PENDING,
+    PAYMENT_SUCCEEDED,
+    PAYMENT_WITH_MERCHANT,
+    SANDBOX_PAYMENT_SUCCEEDED,
+    SANDBOX_PAYMENT_WITH_MERCHANT,
+  ]) {
+    assert.deepEqual(Object.keys(fixture), PAYMENT_KEYS);
+    const payment = convert(fixture);
+    assert.equal(payment.constructor, Payment);
+    assert.deepEqual(Object.keys(payment), PAYMENT_KEYS);
+    assert.deepEqual(payment.toJSON(), fixture);
+  }
+  // Un id (un string), no un objeto: no se hidrata.
+  assert.equal(convert(PAYMENT_WITH_MERCHANT).merchant, MERCHANT_ID);
+  assert.equal(convert(PAYMENT_PENDING).merchant, null);
+});
+
+test("un pago de antes de que existiera merchant se arma igual, sin la clave", () => {
+  // El replay de una Idempotency-Key vieja o un webhook reenviado: el body es el que se guardó.
+  const payment = convert(PAYMENT_SUCCEEDED_WITHOUT_MERCHANT);
+  assert.equal(payment.constructor, Payment);
+  assert.equal(payment.merchant, undefined);
+  assert.equal(Object.hasOwn(payment, "merchant"), false);
+  assert.equal(payment.merchant ?? null, null);
+  assert.deepEqual(
+    Object.keys(payment),
+    PAYMENT_KEYS.filter((key) => key !== "merchant"),
+  );
+  assert.deepEqual(payment.toJSON(), PAYMENT_SUCCEEDED_WITHOUT_MERCHANT);
+  // El evento de antes de livemode tampoco lo trae.
+  const event = Event.constructFrom(EVENT_PAYMENT_SUCCEEDED);
+  assert.ok(event.data.object instanceof Payment);
+  assert.equal(Object.hasOwn(event.data.object, "merchant"), false);
+});
+
+test("user.merchant (el negocio de la cuenta conectada, sin object) no es un Merchant", () => {
+  const user = convert(USER);
+  assert.equal(user.constructor, User);
+  assert.equal(Object.getPrototypeOf(user.merchant), Object.prototype);
+  assert.equal(user.merchant instanceof Merchant, false);
+  assert.deepEqual(user.toJSON(), USER);
 });
 
 // --- Sandbox ----------------------------------------------------------------------------------

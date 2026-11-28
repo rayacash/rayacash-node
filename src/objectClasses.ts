@@ -9,6 +9,7 @@ import "./identityVerification.ts";
 import "./identityVerificationFiles.ts";
 import "./invoice.ts";
 import "./listObject.ts";
+import "./merchant.ts";
 import "./oauthToken.ts";
 import "./payment.ts";
 import "./pspBalance.ts";

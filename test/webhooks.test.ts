@@ -25,6 +25,8 @@ import {
   INVOICE_FAILED,
   INVOICE_ISSUED,
   INVOICE_REJECTED,
+  MERCHANT_ID,
+  PAYMENT_WITH_MERCHANT,
   PSP_CUSTOMER_ACTIVE,
   PSP_CUSTOMER_BLOCKED,
   PSP_CUSTOMER_CLOSED,
@@ -382,6 +384,32 @@ test("constructEvent con un evento sin livemode (de antes de que existiera): und
   assert.equal(event.livemode, undefined);
   assert.equal(event.livemode ?? true, true);
   assert.equal(event.data.object.constructor, Payment);
+  // Tampoco trae merchant, que llegó después: payment.merchant ?? null.
+  const payment = event.data.object as Payment;
+  assert.equal(payment.merchant, undefined);
+  assert.equal(payment.merchant ?? null, null);
+});
+
+// --- Merchants --------------------------------------------------------------------------------
+
+test("constructEvent con un payment.* de un pago con merchant: payment.merchant es su id", () => {
+  // No hay eventos merchant.*: el merchant de un cobro llega en el Payment de los payment.*.
+  const event = {
+    id: "evt_7nK2pW5xQ9cV3mT8rZ1bL6jH",
+    object: "event",
+    type: "payment.created",
+    api_version: "2026-10-23",
+    created_at: "2026-11-27T14:05:00Z",
+    livemode: true,
+    data: { object: PAYMENT_WITH_MERCHANT },
+  };
+  const body = Buffer.from(JSON.stringify(event));
+  const header = WebhookSignature.generateHeader(body, WEBHOOK_SECRET);
+  const constructed = Webhook.constructEvent(body, header, WEBHOOK_SECRET);
+  const payment = constructed.data.object;
+  assert.ok(payment instanceof Payment);
+  assert.equal(payment.merchant, MERCHANT_ID);
+  assert.deepEqual(JSON.parse(JSON.stringify(constructed)), event);
 });
 
 // --- Raya PSP ---------------------------------------------------------------------------------

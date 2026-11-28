@@ -34,6 +34,7 @@ import {
   ConnectPayout as GlobalConnectPayout,
   IdentityVerification as GlobalIdentityVerification,
   Invoice as GlobalInvoice,
+  Merchant as GlobalMerchant,
   OAuth as GlobalOAuth,
   Payment as GlobalPayment,
   PspBalance as GlobalPspBalance,
@@ -63,9 +64,17 @@ import {
   type InvoiceStatus,
   type InvoiceType,
   type ListObject,
+  type Merchant,
+  type MerchantCreateParams,
+  type MerchantDeactivatedBy,
+  type MerchantListParams,
+  type MerchantService,
+  type MerchantStatus,
+  type MerchantUpdateParams,
   type OAuthToken,
   type OAuthTokenOptions,
   type Payment,
+  type PaymentCreateParams,
   type PaymentSimulateTransferParams,
   type PspBalance,
   type PspBalanceService,
@@ -148,6 +157,69 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   check(await client.payments.refund("id", { idempotencyKey: "r" })).is<Payment>();
   check(await payment.refund()).is<Payment>();
   check(await client.rawRequest("get", "/v1/balance")).is<RayaObject>();
+  // merchant: el id de un merchant (o null). Puede faltar en un pago de antes de que la API lo
+  // sumara, como Event.livemode.
+  check<typeof payment.merchant>().is<string | null | undefined>();
+  check<Payment["merchant"]>().is<string | null | undefined>();
+  check<PaymentCreateParams["merchant"]>().is<string | null | undefined>();
+  check(await client.payments.create({ amount: 15000, merchant: "mch_x" })).is<Payment>();
+  check(await client.payments.create({ amount: 15000, merchant: null })).is<Payment>();
+
+  // Merchants: con tu clave secreta (también la de prueba de un sandbox).
+  check(client.payments.merchants).is<MerchantService>();
+  check<MerchantCreateParams["name"]>().is<string>();
+  check<MerchantCreateParams["descriptor"]>().is<string>();
+  check<MerchantCreateParams["tax_id"]>().is<string>();
+  check<MerchantUpdateParams["name"]>().is<string | null | undefined>();
+  check<MerchantUpdateParams["descriptor"]>().is<string | null | undefined>();
+  check<MerchantListParams["status"]>().is<MerchantStatus | null | undefined>();
+  const merchantParams: MerchantCreateParams = {
+    name: "Panadería Ejemplo",
+    descriptor: "PANADERIA EJEMPLO",
+    tax_id: "30715986423",
+  };
+  const merchant = await client.payments.merchants.create(merchantParams, {
+    idempotencyKey: "k",
+    timeout: 90_000,
+  });
+  check(merchant).is<Merchant>();
+  check(merchant.lastResponse).is<RayaResponse | null>();
+  check(merchant.id).is<string>();
+  check(merchant.object).is<"merchant">();
+  check(merchant.name).is<string>();
+  check(merchant.descriptor).is<string>();
+  check(merchant.tax_id).is<string>();
+  check(merchant.status).is<MerchantStatus>();
+  check<MerchantStatus>().is<"active" | "inactive">();
+  check(merchant.deactivated_by).is<MerchantDeactivatedBy | null>();
+  check<MerchantDeactivatedBy>().is<"account" | "raya">();
+  check(merchant.created_at).is<string>();
+  check(await client.payments.merchants.create(merchantParams)).is<Merchant>();
+  check(await client.payments.merchants.retrieve("mch_x")).is<Merchant>();
+  check(await client.payments.merchants.retrieve("mch_x", { timeout: 5_000 })).is<Merchant>();
+  const merchantFilters: MerchantListParams = { status: "inactive", limit: 100, cursor: "c1" };
+  const merchants = await client.payments.merchants.list(merchantFilters);
+  check(merchants).is<ListObject<Merchant>>();
+  for (const item of merchants) check(item).is<Merchant>();
+  for await (const item of merchants.autoPagingIter()) check(item).is<Merchant>();
+  check(await merchants.nextPage()).is<ListObject<Merchant>>();
+  check(await client.payments.merchants.list()).is<ListObject<Merchant>>();
+  const merchantChanges: MerchantUpdateParams = {
+    name: "Panadería Ejemplo Centro",
+    descriptor: null,
+  };
+  check(await client.payments.merchants.update("mch_x", merchantChanges)).is<Merchant>();
+  check(
+    await client.payments.merchants.update("mch_x", {}, { idempotencyKey: "k" }),
+  ).is<Merchant>();
+  check(await client.payments.merchants.deactivate("mch_x")).is<Merchant>();
+  check(
+    await client.payments.merchants.reactivate("mch_x", { idempotencyKey: "k" }),
+  ).is<Merchant>();
+  check(await merchant.update({ descriptor: "PANADERIA EJEMPLO CENTRO" })).is<Merchant>();
+  check(await merchant.deactivate()).is<Merchant>();
+  check(await merchant.reactivate({ idempotencyKey: "k" })).is<Merchant>();
+  check(await client.payments.create({ amount: 15000, merchant: merchant.id })).is<Payment>();
 
   // Raya Connect.
   const token = await client.oauth.token({
@@ -825,6 +897,50 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   await client.invoices.retrieve("inv_x", { idempotencyKey: "k" });
   // @ts-expect-error: los GET no llevan idempotencyKey.
   await client.invoices.list({}, { idempotencyKey: "k" });
+  // @ts-expect-error: merchant es el id (un string), no el Merchant entero.
+  await client.payments.create({ amount: 15000, merchant });
+  // @ts-expect-error: merchant es un string.
+  await client.payments.create({ amount: 15000, merchant: 1234 });
+  const merchantBody = {
+    name: "Panadería Ejemplo",
+    descriptor: "PANADERIA EJEMPLO",
+    tax_id: "30715986423",
+  };
+  check(await client.payments.merchants.create(merchantBody)).is<Merchant>();
+  // @ts-expect-error: tax_id es obligatorio.
+  await client.payments.merchants.create({ name: "Panadería Ejemplo", descriptor: "PANADERIA" });
+  // @ts-expect-error: name es obligatorio.
+  await client.payments.merchants.create({ descriptor: "PANADERIA", tax_id: "30715986423" });
+  // @ts-expect-error: descriptor es obligatorio.
+  await client.payments.merchants.create({ name: "Panadería Ejemplo", tax_id: "30715986423" });
+  // @ts-expect-error: tax_id es un string (11 dígitos, sin guiones).
+  await client.payments.merchants.create({ ...merchantBody, tax_id: 30715986423 });
+  // @ts-expect-error: el status no se elige al crear.
+  await client.payments.merchants.create({ ...merchantBody, status: "active" });
+  // @ts-expect-error: va en las opciones, no en los parámetros.
+  await client.payments.merchants.create({ ...merchantBody, idempotencyKey: "k" });
+  // @ts-expect-error: el CUIT o CUIL no se cambia.
+  await client.payments.merchants.update("mch_x", { tax_id: "30715986423" });
+  // @ts-expect-error: el status se cambia con deactivate y reactivate.
+  await client.payments.merchants.update("mch_x", { status: "inactive" });
+  // @ts-expect-error: update necesita los parámetros ({} no cambia nada).
+  await client.payments.merchants.update("mch_x");
+  // @ts-expect-error: descriptor es un string.
+  await client.payments.merchants.update("mch_x", { descriptor: 123 });
+  // @ts-expect-error: las acciones van sin body: solo el id y las opciones.
+  await client.payments.merchants.deactivate("mch_x", { reason: "x" });
+  // @ts-expect-error: las acciones van sin body: solo el id y las opciones.
+  await client.payments.merchants.reactivate("mch_x", { name: "x" });
+  // @ts-expect-error: pending no es un estado de la lista.
+  await client.payments.merchants.list({ status: "pending" });
+  // @ts-expect-error: sin filtro por tax_id (sería un dato personal en la URL).
+  await client.payments.merchants.list({ tax_id: "30715986423" });
+  // @ts-expect-error: los GET no llevan idempotencyKey.
+  await client.payments.merchants.retrieve("mch_x", { idempotencyKey: "k" });
+  // @ts-expect-error: los GET no llevan idempotencyKey.
+  await client.payments.merchants.list({}, { idempotencyKey: "k" });
+  // @ts-expect-error: el id es un string.
+  await client.payments.merchants.retrieve(1234);
 }
 
 export async function globalStyle(): Promise<void> {
@@ -942,6 +1058,26 @@ export async function globalStyle(): Promise<void> {
   await GlobalInvoice.create({ dni: "12345678", amount: 15000 });
   // @ts-expect-error: tampoco en el estilo global: los GET no llevan idempotencyKey.
   await GlobalInvoice.retrieve("inv_x", { idempotencyKey: "k" });
+
+  const merchant = await GlobalMerchant.create(
+    { name: "Panadería Ejemplo", descriptor: "PANADERIA EJEMPLO", tax_id: "30715986423" },
+    { idempotencyKey: "k" },
+  );
+  check(merchant).is<Merchant>();
+  check(await GlobalMerchant.retrieve("mch_x")).is<Merchant>();
+  check(await GlobalMerchant.list({ status: "active" })).is<ListObject<Merchant>>();
+  check(await GlobalMerchant.list()).is<ListObject<Merchant>>();
+  check(await GlobalMerchant.update("mch_x", { descriptor: "PANADERIA" })).is<Merchant>();
+  check(await GlobalMerchant.deactivate("mch_x")).is<Merchant>();
+  check(await GlobalMerchant.reactivate("mch_x", { idempotencyKey: "k" })).is<Merchant>();
+  check(await merchant.deactivate()).is<Merchant>();
+  check(await merchant.update({ name: "Panadería Ejemplo Centro" })).is<Merchant>();
+  check(GlobalMerchant.constructFrom({ object: "merchant" })).is<Merchant>();
+  check(await GlobalPayment.create({ amount: 15000, merchant: merchant.id })).is<Payment>();
+  // @ts-expect-error: tampoco en el estilo global: update necesita el id y los parámetros.
+  await GlobalMerchant.update({ descriptor: "PANADERIA" });
+  // @ts-expect-error: tampoco en el estilo global: los GET no llevan idempotencyKey.
+  await GlobalMerchant.retrieve("mch_x", { idempotencyKey: "k" });
 }
 
 // Los nombres de la 1.1.0, deprecados hasta la 2.0.0: el código escrito para la 1.1.0 tiene que

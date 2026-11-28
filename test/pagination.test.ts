@@ -7,12 +7,14 @@ import {
   IdentityVerification,
   Invoice,
   ListObject,
+  Merchant,
   PspCustomer,
   PspTransfer,
   type Transfer,
 } from "../src/index.ts";
 import {
   invoicePage,
+  merchantPage,
   PSP_CUSTOMER_ID,
   payoutPage,
   pspCustomerPage,
@@ -402,6 +404,83 @@ test("Invoice.list (estilo global) también pagina", async () => {
   assert.deepEqual(
     api.requests.map((request) => Object.fromEntries(request.url.searchParams)),
     [{ status: "rejected" }, { status: "rejected", cursor: "k1" }],
+  );
+  assert.deepEqual(
+    new Set(api.requests.map((request) => request.headers.get("authorization"))),
+    new Set([`Bearer ${TEST_KEY}`]),
+  );
+});
+
+// --- Merchants --------------------------------------------------------------------------------
+
+test("payments.merchants.list pagina con los mismos filtros y las mismas opciones", async () => {
+  const api = new MockAPI();
+  api.add(200, merchantPage(["m1", "m2"], "k1"));
+  api.add(200, merchantPage(["m3", "m4"], "k2"));
+  api.add(200, merchantPage(["m5"], null));
+  const page = await api
+    .client()
+    .payments.merchants.list({ status: "active", limit: 2 }, { apiKey: OTHER_KEY });
+  const ids: string[] = [];
+  for await (const merchant of page.autoPagingIter()) {
+    assert.equal(merchant.constructor, Merchant);
+    ids.push(merchant.id);
+  }
+  assert.deepEqual(ids, ["m1", "m2", "m3", "m4", "m5"]);
+  assert.equal(api.requests.length, 3); // al llegar al final no pide otra página
+  assert.deepEqual(
+    api.requests.map((request) => request.url.pathname),
+    Array(3).fill("/v1/payments/merchants"),
+  );
+  const filters = { status: "active", limit: "2" };
+  assert.deepEqual(
+    api.requests.map((request) => Object.fromEntries(request.url.searchParams)),
+    [filters, { ...filters, cursor: "k1" }, { ...filters, cursor: "k2" }],
+  );
+  // Las opciones de la primera request también viajan en las siguientes.
+  assert.deepEqual(
+    new Set(api.requests.map((request) => request.headers.get("authorization"))),
+    new Set([`Bearer ${OTHER_KEY}`]),
+  );
+});
+
+test("payments.merchants.list: se puede cortar el recorrido y nextPage en la última no pide nada", async () => {
+  const api = new MockAPI();
+  api.add(200, merchantPage(["m1", "m2"], "k1"));
+  api.add(200, merchantPage(["m3"], null));
+  const page = await api.client().payments.merchants.list();
+  const ids: string[] = [];
+  for await (const merchant of page.autoPagingIter()) {
+    ids.push(merchant.id);
+    if (ids.length === 1) break;
+  }
+  assert.deepEqual(ids, ["m1"]);
+  assert.equal(api.requests.length, 1);
+  const last = await page.nextPage();
+  assert.deepEqual(
+    [...last].map((merchant) => merchant.id),
+    ["m3"],
+  );
+  assert.equal(api.last.url.search, "?cursor=k1");
+  const empty = await last.nextPage();
+  assert.ok(empty instanceof ListObject);
+  assert.deepEqual([...empty], []);
+  assert.equal(api.requests.length, 2);
+});
+
+test("Merchant.list (estilo global) también pagina", async () => {
+  const api = new MockAPI();
+  config.apiKey = TEST_KEY;
+  config.fetch = api.fetch;
+  api.add(200, merchantPage(["m1"], "k1"));
+  api.add(200, merchantPage(["m2"], null));
+  const ids: string[] = [];
+  const page = await Merchant.list({ status: "inactive" });
+  for await (const merchant of page.autoPagingIter()) ids.push(merchant.id);
+  assert.deepEqual(ids, ["m1", "m2"]);
+  assert.deepEqual(
+    api.requests.map((request) => Object.fromEntries(request.url.searchParams)),
+    [{ status: "inactive" }, { status: "inactive", cursor: "k1" }],
   );
   assert.deepEqual(
     new Set(api.requests.map((request) => request.headers.get("authorization"))),

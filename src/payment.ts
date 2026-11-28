@@ -46,6 +46,11 @@ export class Payment extends RayaObject {
   declare checkout_url: string;
   declare return_url: string | null;
   declare payer: Payment.Payer | null;
+  /**
+   * El `id` del merchant en cuyo nombre cobraste (`mch_…`), o `null`. Puede faltar en un pago de
+   * antes de que la API lo sumara (el replay de una Idempotency-Key o un webhook reenviado).
+   */
+  declare merchant?: string | null;
   /** `amount_mismatch` si transfirieron de menos; `null` si no falló. */
   declare failure_code: "amount_mismatch" | null;
   /** Tus pares clave-valor (un objeto común). `{}` si no mandaste ninguno. */

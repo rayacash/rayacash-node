@@ -14,6 +14,16 @@
 //   config.apiKey = process.env.RAYA_SECRET_KEY;
 //   const payment = await Payment.create({ amount: 15000 });
 //
+// Merchants (cobrar en nombre de las empresas que son tus clientes): el CVU de cada pago sale a
+// nombre del descriptor del merchant y la plata se acredita en tu cuenta:
+//
+//   const merchant = await client.payments.merchants.create({
+//     name: "Panadería Ejemplo",
+//     descriptor: "PANADERIA EJEMPLO",
+//     tax_id: "30715986423",
+//   });
+//   const payment = await client.payments.create({ amount: 15000, merchant: merchant.id });
+//
 // Raya Connect, apps y cuentas conectadas (cobrar a nombre de otra cuenta, con tu comisión):
 //
 //   const token = await client.oauth.token({ client_id, client_secret, code, redirect_uri });
@@ -121,6 +131,14 @@ export type {
 export { Invoice } from "./invoice.ts";
 export type { InvoiceCreateParams, InvoiceListParams, InvoiceService } from "./invoiceService.ts";
 export { ListObject } from "./listObject.ts";
+export type { MerchantDeactivatedBy, MerchantStatus } from "./merchant.ts";
+export { Merchant } from "./merchant.ts";
+export type {
+  MerchantCreateParams,
+  MerchantListParams,
+  MerchantService,
+  MerchantUpdateParams,
+} from "./merchantService.ts";
 export type { OAuthService, OAuthTokenOptions, OAuthTokenParams } from "./oauthService.ts";
 export { OAuth, OAuthToken } from "./oauthToken.ts";
 export type { PaymentStatus } from "./payment.ts";

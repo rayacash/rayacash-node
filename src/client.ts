@@ -154,6 +154,10 @@ function splitArguments(
  * La clave secreta va solo en tu servidor, leída de una variable de entorno: nunca en el
  * navegador, en una app mobile ni en el repositorio.
  *
+ * Con `client.payments.merchants` (y tu clave secreta) cobrás en nombre de las empresas que son tus
+ * clientes: el CVU de cada pago que creás con `merchant` sale a nombre del descriptor del merchant
+ * y la plata se acredita en tu cuenta.
+ *
  * Para cobrar a nombre de una cuenta que conectó tu app, el cliente se arma con su access_token
  * (`new RayaClient(token.access_token)`): `client.connect.orders` y `client.users` usan ese token;
  * `client.oauth.token()` lo consigue y no necesita clave. `client.connect.payouts` sale de tu
@@ -172,6 +176,10 @@ function splitArguments(
 export class RayaClient {
   readonly balance: BalanceService;
   readonly transfers: TransferService;
+  /**
+   * Cobrar por transferencia con un CVU exclusivo por pago, también en nombre de tus merchants
+   * (`payments.merchants`).
+   */
   readonly payments: PaymentService;
   /** Canjear el `code` de una cuenta que conectó tu app por su access_token. */
   readonly oauth: OAuthService;

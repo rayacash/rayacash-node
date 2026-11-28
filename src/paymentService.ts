@@ -1,4 +1,12 @@
-import { type Amount, canonicalAmount, checkParams, isPlainObject, pathId } from "./encoding.ts";
+import {
+  type Amount,
+  canonicalAmount,
+  checkParams,
+  isPlainObject,
+  pathId,
+  typeName,
+} from "./encoding.ts";
+import { MerchantService } from "./merchantService.ts";
 import type { Payment } from "./payment.ts";
 import type { PostRequestOptions, RequestOptions } from "./requestOptions.ts";
 import type { APIRequestor } from "./requestor.ts";
@@ -14,14 +22,21 @@ export interface PaymentCreateParams {
   return_url?: string | null;
   /** Hasta 20 pares clave-valor de texto. */
   metadata?: Record<string, string> | null;
+  /**
+   * El `id` de uno de tus merchants (`mch_…`), para cobrar en su nombre: el CVU del pago sale a
+   * nombre de su descriptor. Tiene que estar `active`. Ver `client.payments.merchants`.
+   */
+  merchant?: string | null;
 }
 
+// El espejo de publicapi/payment_params.py de la API (FIELDS): en ese orden viaja el body.
 const CREATE_PARAMS = [
   "amount",
   "description",
   "external_reference",
   "return_url",
   "metadata",
+  "merchant",
 ] as const;
 
 function createBody(params: unknown): Record<string, unknown> {
@@ -32,12 +47,20 @@ function createBody(params: unknown): Record<string, unknown> {
       'metadata tiene que ser un objeto de string a string, como { cliente_id: "8812" }.',
     );
   }
+  // El id, no el Merchant entero. Su formato (mch_ y 24 letras y números) lo valida la API.
+  const merchant = values.merchant;
+  if (merchant !== undefined && merchant !== null && typeof merchant !== "string") {
+    throw new TypeError(
+      `merchant tiene que ser un string con el id de un merchant (mch_…), no ${typeName(merchant)}.`,
+    );
+  }
   return {
     amount: canonicalAmount(values.amount),
     description: values.description,
     external_reference: values.external_reference,
     return_url: values.return_url,
     metadata,
+    merchant,
   };
 }
 
@@ -47,10 +70,16 @@ function refundPath(paymentId: string): string {
 
 /** `client.payments`: cobrar por transferencia con un CVU exclusivo por pago. */
 export class PaymentService {
+  /**
+   * `client.payments.merchants.create/retrieve/list/update/deactivate/reactivate`: las empresas en
+   * cuyo nombre cobrás (el CVU de cada pago sale a nombre de su descriptor).
+   */
+  readonly merchants: MerchantService;
   readonly #requestor: APIRequestor;
 
   constructor(requestor: APIRequestor) {
     this.#requestor = requestor;
+    this.merchants = new MerchantService(requestor);
   }
 
   /**
@@ -59,6 +88,12 @@ export class PaymentService {
    * Mostrale a quien paga `bank_transfer.cvu` y `bank_transfer.alias`, o mandalo a `checkout_url`.
    * Te avisamos con `payment.succeeded` cuando llega la transferencia. Puede tardar hasta 40 s si
    * damos de alta un CVU nuevo (el timeout por defecto es de 65 s).
+   *
+   * Con `merchant` (el `id` de uno de tus merchants), el CVU sale a nombre de su descriptor (si en
+   * ese momento no hay uno, a nombre de tu negocio o de Raya Cash) y el pago lo trae en
+   * `payment.merchant`. Uno que no existe da `NotFoundError` con `code === "MERCHANT_NOT_FOUND"` (y
+   * `error.param` en `merchant`); uno `inactive`, `ConflictError` con
+   * `code === "MERCHANT_STATUS_CONFLICT"`.
    *
    * La `idempotencyKey` es opcional pero recomendada: guardala con el pedido y reusala si
    * reintentás. Si no la pasás, generamos una que protege los reintentos de esta llamada.
