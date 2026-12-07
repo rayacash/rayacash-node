@@ -1,4 +1,4 @@
-// Los 42 endpoints: método, ruta, query, body y headers exactos.
+// Los 45 endpoints: método, ruta, query, body y headers exactos.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -14,6 +14,8 @@ import {
   ConnectOrder,
   type ConnectOrderCreateParams,
   ConnectPayout,
+  DedicatedAccount,
+  type DedicatedAccountCreateParams,
   IdempotencyError,
   IdentityVerification,
   IdentityVerificationFiles,
@@ -45,6 +47,15 @@ import {
   BIOMETRIC_VERIFICATION_ID,
   CLIENT_ID,
   CLIENT_SECRET,
+  DEDICATED_ACCOUNT_ACTIVE,
+  DEDICATED_ACCOUNT_ANY_AMOUNT,
+  DEDICATED_ACCOUNT_CLOSED,
+  DEDICATED_ACCOUNT_CLOSED_BY_RAYA,
+  DEDICATED_ACCOUNT_CVU,
+  DEDICATED_ACCOUNT_OTHER_CVU,
+  DEDICATED_ACCOUNT_SINGLE_USE_ACTIVE,
+  DEDICATED_ACCOUNT_SINGLE_USE_CVU,
+  DEDICATED_ACCOUNT_SINGLE_USE_USED,
   EVENT_VERIFICATION_VERIFIED,
   INVOICE_CAE,
   INVOICE_DNI,
@@ -69,6 +80,7 @@ import {
   NOTIFICATION_URL,
   OAUTH_CODE,
   OAUTH_TOKEN,
+  OPEN_PAYMENT_ID,
   ORDER_BACK_URLS,
   ORDER_ID,
   ORDER_ITEMS,
@@ -76,6 +88,8 @@ import {
   ORDER_REFUNDED,
   ORDER_SUCCEEDED,
   PAYMENT_ID,
+  PAYMENT_OPEN_PENDING,
+  PAYMENT_OPEN_SUCCEEDED,
   PAYMENT_PENDING,
   PAYMENT_REFUNDED,
   PAYMENT_SUCCEEDED,
@@ -119,6 +133,8 @@ import {
   SANDBOX_PAYER,
   SANDBOX_PAYMENT_FAILED,
   SANDBOX_PAYMENT_ID,
+  SANDBOX_PAYMENT_OPEN_PENDING,
+  SANDBOX_PAYMENT_OPEN_SUCCEEDED,
   SANDBOX_PAYMENT_PENDING,
   SANDBOX_PAYMENT_SUCCEEDED,
   SANDBOX_PAYMENT_WITH_MERCHANT,
@@ -397,6 +413,103 @@ test("payments.create manda solo lo que pasás", async () => {
   assert.ok(error instanceof TypeError);
   assert.match(error.message, /metadata/);
   assert.equal(api.requests.length, 1);
+});
+
+test("payments.create sin amount (o con amount en null): un pago de monto abierto, con body {}", async () => {
+  const api = new MockAPI();
+  const client = api.client();
+  api.add(201, PAYMENT_OPEN_PENDING);
+  const payment = await client.payments.create({}, { idempotencyKey: "donacion-731-pago" });
+  // Nunca sin body: {} es lo mismo que {"amount": null} para la API (y para la idempotencia).
+  assert.equal(api.last.body, "{}");
+  assert.equal(api.last.headers.get("content-type"), "application/json");
+  assert.equal(api.last.headers.get("idempotency-key"), "donacion-731-pago");
+  assert.deepEqual([api.last.method, api.last.url.pathname], ["POST", "/v1/payments"]);
+  for (const params of [
+    { amount: null },
+    { amount: undefined },
+    { amount: null, merchant: null },
+  ]) {
+    api.add(201, PAYMENT_OPEN_PENDING);
+    await client.payments.create(params);
+    assert.equal(api.last.body, "{}", JSON.stringify(params));
+    assert.match(api.last.headers.get("idempotency-key") ?? "", UUID_V4);
+  }
+  api.add(201, PAYMENT_OPEN_PENDING);
+  await client.payments.create({
+    amount: null,
+    description: "Donación",
+    external_reference: "donacion-731",
+  });
+  assert.equal(
+    api.last.body,
+    '{"description":"Donaci\\u00f3n","external_reference":"donacion-731"}',
+  );
+  // El pago: amount en null mientras está pending y la página de pago de monto abierto.
+  assert.equal(payment.constructor, Payment);
+  assert.equal(payment.status, "pending");
+  assert.equal(payment.amount, null);
+  assert.equal(payment.amount_received, null);
+  assert.equal(payment.checkout_url, `https://raya.cash/pago/${OPEN_PAYMENT_ID}`);
+  assert.deepEqual(payment.toJSON(), PAYMENT_OPEN_PENDING);
+  assert.equal(api.requests.length, 5);
+});
+
+test("payments.create con amount en 0: viaja tal cual y lo rechaza la API (0 no es monto abierto)", async () => {
+  const api = new MockAPI();
+  const message =
+    "amount tiene que ser un número con hasta 2 decimales (por ejemplo, 1500 o 1500.5).";
+  api.addError(400, "PARAMETER_INVALID", message, { field: "amount" });
+  const error = await rejection(api.client().payments.create({ amount: 0 }));
+  assert.ok(error instanceof InvalidRequestError);
+  assert.equal(error.code, "PARAMETER_INVALID");
+  assert.equal(error.param, "amount");
+  assert.equal(api.last.body, '{"amount":0}');
+  assert.equal(api.requests.length, 1); // los 4xx no se reintentan
+});
+
+test("payments.create sigue validando el amount que viene, y el resto de los montos es obligatorio", async () => {
+  const api = new MockAPI();
+  const client = api.client();
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const untyped = client as any;
+  const key = { idempotencyKey: "k" };
+  // El de un pago, si viene, pasa por la misma validación que siempre.
+  for (const amount of [true, "1500,50", Number.NaN, {}]) {
+    const error = await rejection(untyped.payments.create({ amount }));
+    assert.ok(error instanceof TypeError || error instanceof RangeError, String(amount));
+    assert.match(error.message, /^amount /);
+  }
+  // El null se resuelve en payments.create: canonicalAmount (la comparten las transferencias, los
+  // payouts, las facturas y Raya PSP) lo sigue rechazando, sin mandar nada.
+  for (const create of [
+    () => untyped.transfers.create({ destination: "alias.prueba" }, key),
+    () => untyped.transfers.create({ amount: null, destination: "alias.prueba" }, key),
+    () => untyped.connect.payouts.create({ amount: null, destination: PAYOUT_DESTINATION }, key),
+    () => untyped.invoices.create({ dni: INVOICE_DNI, amount: null }, key),
+    () =>
+      untyped.psp.transfers.create(
+        { customer: PSP_CUSTOMER_ID, amount: null, destination: PSP_DESTINATION },
+        key,
+      ),
+  ]) {
+    const error = await rejection(create());
+    assert.ok(error instanceof TypeError);
+    assert.match(error.message, /^amount tiene que ser un número en pesos/);
+  }
+  assert.deepEqual(api.requests, []);
+});
+
+test("un pago de monto abierto ya pagado: amount es lo recibido, igual a amount_received", async () => {
+  const api = new MockAPI();
+  api.add(200, PAYMENT_OPEN_SUCCEEDED);
+  const payment = await api.client().payments.retrieve(OPEN_PAYMENT_ID);
+  assert.equal(payment.constructor, Payment);
+  assert.equal(payment.status, "succeeded");
+  assert.equal(payment.amount, 2750.5);
+  assert.equal(payment.amount, payment.amount_received);
+  assert.equal(payment.failure_code, null);
+  assert.deepEqual(payment.toJSON(), PAYMENT_OPEN_SUCCEEDED);
 });
 
 test("payments.retrieve", async () => {
@@ -729,6 +842,9 @@ test("los errores de la cuenta conectada", async () => {
 const PAYOUT_PARAMS = { amount: 60000, destination: PAYOUT_DESTINATION };
 const ORIGIN_UNAVAILABLE_MESSAGE =
   "Para enviar payouts, primero configurá el descriptor del comercio en Configuración › Negocio.";
+const PAYOUTS_NOT_ACTIVATED_MESSAGE =
+  "Los payouts todavía no están activados para tu cuenta. Activalos o mirá el estado de tu " +
+  "solicitud en Negocios › Connect › Transferencias.";
 
 test("connect.payouts.create", async () => {
   const api = new MockAPI();
@@ -958,6 +1074,26 @@ test("los errores de un payout", async () => {
   assert.equal(error.code, "IDEMPOTENCY_KEY_REUSED");
 
   assert.equal(api.requests.length, 5); // los 4xx (salvo IN_USE) no se reintentan
+});
+
+test("connect.payouts.create sin los payouts activados", async () => {
+  // La cuenta todavía no los activó (o no aprobamos su solicitud): 403, sin descontar nada.
+  const api = new MockAPI();
+  api.addError(403, "PAYOUTS_NOT_ACTIVATED", PAYOUTS_NOT_ACTIVATED_MESSAGE);
+  const error = await rejection(
+    api.client().connect.payouts.create(PAYOUT_PARAMS, { idempotencyKey: "k" }),
+  );
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "PAYOUTS_NOT_ACTIVATED");
+  assert.equal(error.httpStatus, 403);
+  assert.equal(error.message, PAYOUTS_NOT_ACTIVATED_MESSAGE);
+  assert.equal(error.data, null);
+  assert.equal(error.retryAfter, null);
+  assert.equal(error.idempotencyKey, "k");
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.pathname], ["POST", "/v1/connect/payouts"]);
+  assert.equal(request.headers.get("idempotency-key"), "k");
+  assert.equal(api.requests.length, 1); // un 403 no se reintenta
 });
 
 // --- Identidad --------------------------------------------------------------------------------
@@ -4027,6 +4163,696 @@ test("un mch_ del sandbox no existe en tu cuenta real: MERCHANT_NOT_FOUND", asyn
   assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
 });
 
+// --- Cuentas dedicadas ------------------------------------------------------------------------
+
+const DEDICATED_URL = "https://api.raya.cash/v1/dedicated_accounts";
+// Las Idempotency-Keys de los ejemplos de raya.cash/api/dedicated-accounts: crear y cerrar.
+const DEDICATED_CREATE_KEY = "6c1f9a2e-7b4d-4e85-9a3c-2d8e5f1b7a64";
+const DEDICATED_CLOSE_KEY = "b8e2d4f6-1a3c-4b57-8d9e-0f2a4c6e8b13";
+// El request de ejemplo de crear: amount, description, external_reference y metadata (sin alias).
+const DEDICATED_PARAMS: DedicatedAccountCreateParams = {
+  amount: 45000,
+  description: "Cuenta del cliente 8812",
+  external_reference: "cliente-8812",
+  metadata: { cliente_id: "8812" },
+};
+const DEDICATED_BODY =
+  '{"amount":45000,"description":"Cuenta del cliente 8812","external_reference":"cliente-8812",' +
+  '"metadata":{"cliente_id":"8812"}}';
+// Los textos de la API: el catálogo (publicapi/errors.py) y los de los parámetros.
+const DEDICATED_NOT_FOUND_MESSAGE = "No encontramos esa cuenta dedicada.";
+const ALIAS_UNAVAILABLE_MESSAGE = "Ese alias no está disponible. Probá con otro.";
+const ALIAS_FORMAT_MESSAGE =
+  "alias tiene que tener de 6 a 20 caracteres: letras sin tildes ni ñ, números, punto o guion, y " +
+  "empezar y terminar con una letra o un número.";
+const AMOUNT_INVALID_MESSAGE =
+  "amount tiene que ser un número con hasta 2 decimales (por ejemplo, 1500 o 1500.5).";
+const SINGLE_USE_INVALID_MESSAGE = "single_use tiene que ser true o false.";
+const NOT_ENABLED_MESSAGE =
+  "La API todavía no está habilitada para tu cuenta. Escribinos a soporte@raya.cash.";
+
+test("dedicatedAccounts.create: 201, el body en el orden del contrato y una Idempotency-Key generada", async () => {
+  const api = new MockAPI();
+  api.add(201, DEDICATED_ACCOUNT_ACTIVE);
+  const account = await api.client().dedicatedAccounts.create({
+    metadata: { cliente_id: "8812" },
+    external_reference: "cliente-8812",
+    description: "Cuenta del cliente 8812",
+    amount: 45000,
+    alias: "cliente.8812",
+  });
+  assert.equal(account.constructor, DedicatedAccount);
+  assert.equal(account.object, "dedicated_account");
+  assert.equal(account.cvu, DEDICATED_ACCOUNT_CVU);
+  assert.equal(account.alias, "cliente_ejemplo_8812");
+  assert.equal(account.holder_name, "COMERCIO EJEMPLO");
+  assert.equal(account.status, "active");
+  assert.equal(account.amount, 45000);
+  assert.equal(account.single_use, false);
+  assert.equal(account.currency, "ARS");
+  assert.deepEqual(account.metadata, { cliente_id: "8812" });
+  assert.equal(account.closed_at, null);
+  assert.equal(account.closed_by, null);
+  assert.equal(Object.hasOwn(account, "id"), false); // la identifica su cvu
+  assert.equal(account.lastResponse?.httpStatus, 201);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.href], ["POST", DEDICATED_URL]);
+  // alias, amount, description, external_reference y metadata: el orden de la API, no el de los
+  // parámetros.
+  assert.equal(
+    request.body,
+    '{"alias":"cliente.8812","amount":45000,"description":"Cuenta del cliente 8812",' +
+      '"external_reference":"cliente-8812","metadata":{"cliente_id":"8812"}}',
+  );
+  assert.equal(request.headers.get("content-type"), "application/json");
+  assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  // Sin clave propia, generamos un UUID v4 para esta llamada, como en payments.create.
+  const key = request.headers.get("idempotency-key") ?? "";
+  assert.match(key, UUID_V4);
+  assert.equal(account.lastResponse?.idempotencyKey, key);
+});
+
+test("dedicatedAccounts.create: el request del ejemplo, con tu idempotencyKey", async () => {
+  const api = new MockAPI();
+  api.add(201, DEDICATED_ACCOUNT_ACTIVE);
+  const account = await api
+    .client()
+    .dedicatedAccounts.create(DEDICATED_PARAMS, { idempotencyKey: DEDICATED_CREATE_KEY });
+  assert.equal(api.last.body, DEDICATED_BODY);
+  assert.equal(api.last.headers.get("idempotency-key"), DEDICATED_CREATE_KEY);
+  assert.equal(account.lastResponse?.idempotencyKey, DEDICATED_CREATE_KEY);
+  assert.deepEqual(account.toJSON(), DEDICATED_ACCOUNT_ACTIVE);
+});
+
+test("dedicatedAccounts.create manda solo lo que pasás: sin nada, el body es {}", async () => {
+  const api = new MockAPI();
+  const accounts = api.client().dedicatedAccounts;
+  for (let index = 0; index < 5; index += 1) api.add(201, DEDICATED_ACCOUNT_ANY_AMOUNT);
+  // Todo es opcional: sin amount (o en null), la cuenta acepta cualquier monto; sin alias,
+  // generamos uno. Nunca va sin body: {} con su Content-Type, como payments.create sin amount.
+  const account = await accounts.create();
+  assert.equal(account.amount, null);
+  assert.equal(account.alias, null);
+  assert.equal(api.last.body, "{}");
+  assert.equal(api.last.headers.get("content-type"), "application/json");
+  await accounts.create({});
+  assert.equal(api.last.body, "{}");
+  await accounts.create(
+    {
+      alias: null,
+      amount: null,
+      single_use: null,
+      description: null,
+      external_reference: undefined,
+      metadata: null,
+    },
+    { idempotencyKey: "alta-vacia" },
+  );
+  assert.equal(api.last.body, "{}");
+  assert.equal(api.last.headers.get("idempotency-key"), "alta-vacia");
+  await accounts.create({ external_reference: "cliente-8812" });
+  assert.equal(api.last.body, '{"external_reference":"cliente-8812"}');
+  // Un alias o un texto vacío viaja: la API lo toma como ausente.
+  await accounts.create({ alias: "", description: "" });
+  assert.equal(api.last.body, '{"alias":"","description":""}');
+  assert.equal(api.requests.length, 5);
+});
+
+test("dedicatedAccounts.create con single_use: va entre amount y description, y false también viaja", async () => {
+  const api = new MockAPI();
+  const accounts = api.client().dedicatedAccounts;
+  api.add(201, DEDICATED_ACCOUNT_SINGLE_USE_ACTIVE);
+  // Los 6 parámetros: el body va en el orden de la API, no en el de los parámetros.
+  const account = await accounts.create(
+    {
+      metadata: { cliente_id: "9031" },
+      external_reference: "cliente-9031",
+      description: "Pago único del cliente 9031",
+      single_use: true,
+      amount: 45000,
+      alias: "cliente.9031",
+    },
+    { idempotencyKey: "alta-un-uso" },
+  );
+  assert.equal(
+    api.last.body,
+    '{"alias":"cliente.9031","amount":45000,"single_use":true,' +
+      '"description":"Pago \\u00fanico del cliente 9031","external_reference":"cliente-9031",' +
+      '"metadata":{"cliente_id":"9031"}}',
+  );
+  assert.equal(api.last.headers.get("idempotency-key"), "alta-un-uso");
+  // Recién creada está active: la cerramos sola con la primera transferencia que aceptamos.
+  assert.equal(account.constructor, DedicatedAccount);
+  assert.deepEqual(
+    [account.cvu, account.single_use, account.status, account.closed_at, account.closed_by],
+    [DEDICATED_ACCOUNT_SINGLE_USE_CVU, true, "active", null, null],
+  );
+  assert.deepEqual(account.toJSON(), DEDICATED_ACCOUNT_SINGLE_USE_ACTIVE);
+  // false viaja tal cual (para la API es lo mismo que no mandarlo); null y undefined no viajan.
+  for (const [params, body] of [
+    [{ single_use: false }, '{"single_use":false}'],
+    [{ amount: 45000, single_use: false }, '{"amount":45000,"single_use":false}'],
+    [
+      { external_reference: "cliente-9031", single_use: true },
+      '{"single_use":true,"external_reference":"cliente-9031"}',
+    ],
+    [{ single_use: null }, "{}"],
+    [{ amount: 45000, single_use: undefined }, '{"amount":45000}'],
+  ] as const) {
+    api.add(201, DEDICATED_ACCOUNT_ACTIVE);
+    await accounts.create(params);
+    assert.equal(api.last.body, body, JSON.stringify(params));
+  }
+  assert.equal(api.requests.length, 6);
+});
+
+test('dedicatedAccounts.create: single_use lo valida la API: "true", 1, 0 o un objeto viajan tal cual', async () => {
+  const api = new MockAPI();
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const accounts = api.client().dedicatedAccounts as any;
+  // Solo true o false: lo demás lo rechaza la API, con el campo en data.field.
+  for (const [value, json] of [
+    ["true", '"true"'],
+    [1, "1"],
+    [0, "0"],
+    [{}, "{}"],
+  ] as const) {
+    api.addError(400, "PARAMETER_INVALID", SINGLE_USE_INVALID_MESSAGE, { field: "single_use" });
+    const error = await rejection(accounts.create({ amount: 45000, single_use: value }));
+    assert.ok(error instanceof InvalidRequestError);
+    assert.equal(error.code, "PARAMETER_INVALID");
+    assert.equal(error.param, "single_use");
+    assert.equal(error.message, SINGLE_USE_INVALID_MESSAGE);
+    assert.equal(api.last.body, `{"amount":45000,"single_use":${json}}`);
+  }
+  assert.equal(api.requests.length, 4); // los 4xx no se reintentan
+});
+
+for (const [amount, json] of [
+  [45000, "45000"],
+  ["45000.50", "45000.5"],
+  [45000n, "45000"],
+  [new FakeDecimal("45000.10"), "45000.1"],
+  [" 1500.5 ", "1500.5"],
+] as const) {
+  test(`dedicatedAccounts.create con el monto ${JSON.stringify(String(amount))}`, async () => {
+    const api = new MockAPI();
+    api.add(201, DEDICATED_ACCOUNT_ACTIVE);
+    await api.client().dedicatedAccounts.create({ amount });
+    // Como número JSON exacto, nunca como string.
+    assert.equal(api.last.body, `{"amount":${json}}`);
+  });
+}
+
+const DEDICATED_CREATE_NAMES =
+  "alias, amount, single_use, description, external_reference y metadata";
+const DEDICATED_METADATA_TYPE =
+  'metadata tiene que ser un objeto de string a string, como { cliente_id: "8812" }.';
+
+const DEDICATED_CREATE_INVALID: Array<
+  [string, unknown, typeof TypeError | typeof RangeError, string | RegExp]
+> = [
+  [
+    "params que no son un objeto",
+    "cliente.8812",
+    TypeError,
+    `dedicatedAccounts.create recibe un objeto con sus parámetros (${DEDICATED_CREATE_NAMES}).`,
+  ],
+  [
+    "status, que no se elige al crear",
+    { status: "active" },
+    TypeError,
+    `dedicatedAccounts.create no acepta "status": los parámetros son ${DEDICATED_CREATE_NAMES}.`,
+  ],
+  [
+    "cvu, que lo damos nosotros",
+    { cvu: DEDICATED_ACCOUNT_CVU },
+    TypeError,
+    `dedicatedAccounts.create no acepta "cvu": los parámetros son ${DEDICATED_CREATE_NAMES}.`,
+  ],
+  [
+    "merchant, que las cuentas dedicadas no tienen",
+    { amount: 45000, merchant: MERCHANT_ID },
+    TypeError,
+    `dedicatedAccounts.create no acepta "merchant": los parámetros son ${DEDICATED_CREATE_NAMES}.`,
+  ],
+  ["una metadata que es un array", { metadata: ["8812"] }, TypeError, DEDICATED_METADATA_TYPE],
+  [
+    "una metadata que es un string",
+    { metadata: "cliente_id=8812" },
+    TypeError,
+    DEDICATED_METADATA_TYPE,
+  ],
+  [
+    "un amount boolean",
+    { amount: true },
+    TypeError,
+    "amount no puede ser un boolean: mandá un número en pesos, como 1500 o 1500.5.",
+  ],
+  [
+    "un amount NaN",
+    { amount: Number.NaN },
+    RangeError,
+    "amount tiene que ser un número finito, no NaN.",
+  ],
+  [
+    "un amount con coma decimal",
+    { amount: "45.000,50" },
+    RangeError,
+    'amount "45.000,50" no es un número: usá punto decimal y nada más, como "1500.50".',
+  ],
+  [
+    "la idempotencyKey entre los parámetros",
+    { amount: 45000, idempotencyKey: "k" },
+    TypeError,
+    /^dedicatedAccounts\.create no acepta idempotencyKey entre los parámetros: .*va en las opciones/,
+  ],
+];
+
+for (const [label, params, ErrorType, message] of DEDICATED_CREATE_INVALID) {
+  test(`dedicatedAccounts.create valida antes de mandar: ${label}`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().dedicatedAccounts as any;
+    const error = await rejection(untyped.create(params));
+    assert.equal(error.constructor, ErrorType);
+    if (typeof message === "string") assert.equal(error.message, message);
+    else assert.match(error.message, message);
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("lo demás lo valida la API: el formato del alias, los textos y el rango del monto llegan tal cual", async () => {
+  const api = new MockAPI();
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const accounts = api.client().dedicatedAccounts as any;
+  // Un alias con guion bajo (o con tildes, o de menos de 6 caracteres) viaja como lo pasaste.
+  api.addError(400, "PARAMETER_INVALID", ALIAS_FORMAT_MESSAGE, { field: "alias" });
+  let error = await rejection(accounts.create({ alias: "Cliente_8812" }));
+  assert.ok(error instanceof InvalidRequestError);
+  assert.equal(error.code, "PARAMETER_INVALID");
+  assert.equal(error.param, "alias");
+  assert.equal(error.message, ALIAS_FORMAT_MESSAGE);
+  assert.equal(api.last.body, '{"alias":"Cliente_8812"}');
+  // El tipo del alias tampoco se chequea antes: un número viaja y lo rechaza la API.
+  api.addError(400, "PARAMETER_INVALID", ALIAS_FORMAT_MESSAGE, { field: "alias" });
+  error = await rejection(accounts.create({ alias: 881234 }));
+  assert.equal(error.param, "alias");
+  assert.equal(api.last.body, '{"alias":881234}');
+  // Un monto fuera de rango (0, o más de 99999999.99) o con más de 2 decimales.
+  for (const [amount, json] of [
+    [0, "0"],
+    ["100000000", "100000000"],
+    [0.1 + 0.2, "0.30000000000000004"],
+  ] as const) {
+    api.addError(400, "PARAMETER_INVALID", AMOUNT_INVALID_MESSAGE, { field: "amount" });
+    error = await rejection(accounts.create({ amount }));
+    assert.equal(error.param, "amount");
+    assert.equal(api.last.body, `{"amount":${json}}`);
+  }
+  // Una metadata con valores que no son texto: es un objeto, así que viaja.
+  const metadataInvalid =
+    "metadata tiene que ser un objeto de hasta 20 claves de 1 a 40 caracteres, con valores de " +
+    "texto de hasta 500.";
+  api.addError(400, "PARAMETER_INVALID", metadataInvalid, { field: "metadata" });
+  error = await rejection(accounts.create({ metadata: { cliente_id: 8812 } }));
+  assert.equal(error.param, "metadata");
+  assert.equal(api.last.body, '{"metadata":{"cliente_id":8812}}');
+  assert.equal(api.requests.length, 6); // los 4xx no se reintentan
+});
+
+test("dedicatedAccounts.create: ALIAS_UNAVAILABLE es UnprocessableEntityError, en alias y sin reintentos", async () => {
+  const api = new MockAPI();
+  api.addError(422, "ALIAS_UNAVAILABLE", ALIAS_UNAVAILABLE_MESSAGE, { field: "alias" });
+  const error = await rejection(
+    api.client().dedicatedAccounts.create({ alias: "pagos.cliente" }, { idempotencyKey: "alta-1" }),
+  );
+  assert.ok(error instanceof UnprocessableEntityError);
+  assert.equal(error.code, "ALIAS_UNAVAILABLE");
+  assert.equal(error.httpStatus, 422);
+  assert.equal(error.message, ALIAS_UNAVAILABLE_MESSAGE);
+  assert.deepEqual(error.data, { field: "alias" });
+  assert.equal(error.idempotencyKey, "alta-1");
+  assert.equal(api.requests.length, 1);
+});
+
+test("dedicatedAccounts.create: BANK_UNAVAILABLE con Retry-After 120 da el error en una sola request", async () => {
+  // Con más de 60 s el SDK no reintenta solo: no se creó nada.
+  const api = new MockAPI();
+  api.addError(503, "BANK_UNAVAILABLE", BANK_UNAVAILABLE_MESSAGE, null, {
+    headers: { "Retry-After": "120" },
+  });
+  const error = await rejection(api.client().dedicatedAccounts.create(DEDICATED_PARAMS));
+  assert.ok(error instanceof APIError);
+  assert.equal(error.code, "BANK_UNAVAILABLE");
+  assert.equal(error.httpStatus, 503);
+  assert.equal(error.retryAfter, 120);
+  assert.match(error.idempotencyKey ?? "", UUID_V4);
+  assert.equal(api.requests.length, 1);
+});
+
+test("dedicatedAccounts.create reintenta un corte y un 503 corto con la misma Idempotency-Key y el mismo body", async () => {
+  // Crear varias a la vez puede dar TEMPORARILY_UNAVAILABLE con un Retry-After corto.
+  const api = new MockAPI();
+  api.failWith(networkError("ECONNRESET"));
+  api.addError(503, "TEMPORARILY_UNAVAILABLE", "Probá de nuevo en unos segundos.", null, {
+    headers: { "Retry-After": "5" },
+  });
+  api.add(201, DEDICATED_ACCOUNT_ACTIVE);
+  const account = await api.client().dedicatedAccounts.create(DEDICATED_PARAMS);
+  assert.equal(account.cvu, DEDICATED_ACCOUNT_CVU);
+  assert.equal(api.requests.length, 3);
+  const [first] = api.requests;
+  const key = first?.headers.get("idempotency-key") ?? "";
+  assert.match(key, UUID_V4);
+  for (const request of api.requests) {
+    assert.equal(request.headers.get("idempotency-key"), key);
+    assert.equal(request.body, DEDICATED_BODY);
+  }
+  assert.deepEqual(isolation.sleeps, [0.5, 5]); // el corte, con backoff; el 503, lo que pidió
+  assert.equal(account.lastResponse?.idempotencyKey, key);
+});
+
+test("dedicatedAccounts.create: el tope diario (429 con data.limit daily y Retry-After largo) no se reintenta", async () => {
+  const api = new MockAPI();
+  api.addError(
+    429,
+    "RATE_LIMITED",
+    "Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo.",
+    { limit: "daily" },
+    { headers: { "Retry-After": "43200" } },
+  );
+  const error = await rejection(
+    api.client().dedicatedAccounts.create(DEDICATED_PARAMS, { idempotencyKey: "alta-tope" }),
+  );
+  assert.ok(error instanceof RateLimitError);
+  assert.deepEqual(error.data, { limit: "daily" });
+  assert.equal(error.retryAfter, 43200);
+  assert.equal(error.idempotencyKey, "alta-tope");
+  assert.equal(api.requests.length, 1); // más de 60 s: el SDK no espera, lanza el error
+});
+
+test("dedicatedAccounts: sin habilitar, sin tu negocio configurado o con una clave de prueba, PermissionDeniedError", async () => {
+  const api = new MockAPI();
+  const accounts = api.client().dedicatedAccounts;
+  api.addError(403, "API_NOT_ENABLED", NOT_ENABLED_MESSAGE);
+  api.addError(403, "API_NOT_ENABLED", NOT_ENABLED_MESSAGE);
+  api.addError(
+    403,
+    "MERCHANT_NOT_CONFIGURED",
+    "Para crear pagos, primero configurá tu negocio en Configuración › Negocio.",
+  );
+  let error = await rejection(accounts.retrieve(DEDICATED_ACCOUNT_CVU));
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "API_NOT_ENABLED");
+  error = await rejection(accounts.create(DEDICATED_PARAMS));
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "API_NOT_ENABLED");
+  error = await rejection(accounts.create(DEDICATED_PARAMS));
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "MERCHANT_NOT_CONFIGURED");
+  assert.equal(api.requests.length, 3); // los 403 no se reintentan
+  // Todavía no están en el sandbox: con la clave secreta de prueba, la misma URL y SANDBOX_NOT_SUPPORTED.
+  const sandbox = new MockAPI();
+  const notSupported = "Este endpoint todavía no está disponible en un sandbox.";
+  for (let index = 0; index < 3; index += 1) {
+    sandbox.addError(403, "SANDBOX_NOT_SUPPORTED", notSupported);
+  }
+  const testAccounts = sandbox.client(SANDBOX_SECRET_KEY).dedicatedAccounts;
+  for (const call of [
+    () => testAccounts.create(DEDICATED_PARAMS),
+    () => testAccounts.retrieve(DEDICATED_ACCOUNT_CVU),
+    () => testAccounts.close(DEDICATED_ACCOUNT_CVU),
+  ]) {
+    error = await rejection(call());
+    assert.ok(error instanceof PermissionDeniedError);
+    assert.equal(error.code, "SANDBOX_NOT_SUPPORTED");
+  }
+  assert.deepEqual(
+    sandbox.requests.map((request) => [
+      request.method,
+      request.url.href,
+      request.headers.get("authorization"),
+    ]),
+    [
+      ["POST", DEDICATED_URL, `Bearer ${SANDBOX_SECRET_KEY}`],
+      ["GET", `${DEDICATED_URL}/${DEDICATED_ACCOUNT_CVU}`, `Bearer ${SANDBOX_SECRET_KEY}`],
+      ["POST", `${DEDICATED_URL}/${DEDICATED_ACCOUNT_CVU}/close`, `Bearer ${SANDBOX_SECRET_KEY}`],
+    ],
+  );
+});
+
+test("dedicatedAccounts.retrieve", async () => {
+  const api = new MockAPI();
+  api.add(200, DEDICATED_ACCOUNT_ACTIVE);
+  const account = await api.client().dedicatedAccounts.retrieve(DEDICATED_ACCOUNT_CVU);
+  const request = api.last;
+  assert.deepEqual(
+    [request.method, request.url.href],
+    ["GET", `${DEDICATED_URL}/${DEDICATED_ACCOUNT_CVU}`],
+  );
+  assert.equal(request.body, undefined);
+  assert.equal(request.headers.get("content-type"), null);
+  assert.equal(request.headers.get("idempotency-key"), null);
+  assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(account.constructor, DedicatedAccount);
+  assert.deepEqual(account.toJSON(), DEDICATED_ACCOUNT_ACTIVE);
+  assert.equal(account.lastResponse?.httpStatus, 200);
+  assert.equal(account.lastResponse?.idempotencyKey, null);
+});
+
+test("dedicatedAccounts.retrieve: una cerrada trae closed_at y closed_by, y una sin amount ni alias, null", async () => {
+  const api = new MockAPI();
+  api.add(200, DEDICATED_ACCOUNT_CLOSED);
+  api.add(200, DEDICATED_ACCOUNT_CLOSED_BY_RAYA);
+  api.add(200, DEDICATED_ACCOUNT_ANY_AMOUNT);
+  const accounts = api.client().dedicatedAccounts;
+  const byYou = await accounts.retrieve(DEDICATED_ACCOUNT_CVU);
+  assert.deepEqual(
+    [byYou.status, byYou.closed_at, byYou.closed_by],
+    ["closed", "2026-10-24T18:40:00Z", "account"],
+  );
+  const byRaya = await accounts.retrieve(DEDICATED_ACCOUNT_CVU);
+  assert.deepEqual([byRaya.status, byRaya.closed_by], ["closed", "raya"]);
+  const any = await accounts.retrieve(DEDICATED_ACCOUNT_OTHER_CVU);
+  assert.deepEqual(
+    [any.amount, any.alias, any.description, any.external_reference, any.metadata],
+    [null, null, null, null, {}],
+  );
+  assert.equal(api.last.url.pathname, `/v1/dedicated_accounts/${DEDICATED_ACCOUNT_OTHER_CVU}`);
+});
+
+test("dedicatedAccounts: una de un solo uso ya usada trae closed_by en single_use, y cerrarla la devuelve igual", async () => {
+  const api = new MockAPI();
+  api.add(200, DEDICATED_ACCOUNT_SINGLE_USE_USED);
+  api.add(200, DEDICATED_ACCOUNT_SINGLE_USE_USED);
+  const accounts = api.client().dedicatedAccounts;
+  const used = await accounts.retrieve(DEDICATED_ACCOUNT_SINGLE_USE_CVU);
+  assert.equal(api.last.url.pathname, `/v1/dedicated_accounts/${DEDICATED_ACCOUNT_SINGLE_USE_CVU}`);
+  // La cerramos sola al aceptar su transferencia: closed_at es cuándo la aceptamos.
+  assert.deepEqual(
+    [used.single_use, used.status, used.closed_at, used.closed_by],
+    [true, "closed", "2026-10-24T16:45:09Z", "single_use"],
+  );
+  assert.deepEqual(used.toJSON(), DEDICATED_ACCOUNT_SINGLE_USE_USED);
+  // Cerrar una ya usada no es un error: 200 con la cuenta como está.
+  const again = await accounts.close(DEDICATED_ACCOUNT_SINGLE_USE_CVU, {
+    idempotencyKey: "cierre-un-uso",
+  });
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.body],
+    ["POST", `/v1/dedicated_accounts/${DEDICATED_ACCOUNT_SINGLE_USE_CVU}/close`, undefined],
+  );
+  assert.equal(api.last.headers.get("idempotency-key"), "cierre-un-uso");
+  assert.equal(again.lastResponse?.httpStatus, 200);
+  assert.equal(again.closed_by, "single_use");
+  assert.deepEqual(again.toJSON(), used.toJSON());
+});
+
+test("dedicatedAccounts.retrieve: un status o un closed_by que el SDK no conoce pasa tal cual", async () => {
+  // status y closed_by son strings abiertos: la API puede sumar valores.
+  const api = new MockAPI();
+  api.add(200, { ...DEDICATED_ACCOUNT_ACTIVE, status: "frozen", campo_nuevo: 1 });
+  const account = await api.client().dedicatedAccounts.retrieve(DEDICATED_ACCOUNT_CVU);
+  assert.equal(account.constructor, DedicatedAccount);
+  assert.equal(account.status, "frozen");
+  assert.equal(account.campo_nuevo, 1);
+  api.add(200, { ...DEDICATED_ACCOUNT_CLOSED, closed_by: "otro_motivo" });
+  const closed = await api.client().dedicatedAccounts.retrieve(DEDICATED_ACCOUNT_CVU);
+  assert.equal(closed.closed_by, "otro_motivo");
+});
+
+test("dedicatedAccounts: DEDICATED_ACCOUNT_NOT_FOUND es NotFoundError y no se reintenta", async () => {
+  // Una ajena, una que no existe y un CVU mal formado dan el mismo 404, con data en null.
+  const api = new MockAPI();
+  api.addError(404, "DEDICATED_ACCOUNT_NOT_FOUND", DEDICATED_NOT_FOUND_MESSAGE);
+  api.addError(404, "DEDICATED_ACCOUNT_NOT_FOUND", DEDICATED_NOT_FOUND_MESSAGE);
+  const accounts = api.client().dedicatedAccounts;
+  let error = await rejection(accounts.retrieve("123"));
+  assert.ok(error instanceof NotFoundError);
+  assert.ok(error instanceof InvalidRequestError);
+  assert.equal(error.code, "DEDICATED_ACCOUNT_NOT_FOUND");
+  assert.equal(error.message, DEDICATED_NOT_FOUND_MESSAGE);
+  assert.equal(error.data, null);
+  assert.equal(error.param, null);
+  assert.equal(error.requestId, "req_test00000000000000000001");
+  assert.equal(api.last.url.pathname, "/v1/dedicated_accounts/123"); // el formato lo valida la API
+  error = await rejection(accounts.close(DEDICATED_ACCOUNT_CVU, { idempotencyKey: "cierre-1" }));
+  assert.ok(error instanceof NotFoundError);
+  assert.equal(error.code, "DEDICATED_ACCOUNT_NOT_FOUND");
+  assert.equal(error.idempotencyKey, "cierre-1");
+  assert.equal(api.requests.length, 2);
+});
+
+test("dedicatedAccounts.close va sin body y con una Idempotency-Key generada", async () => {
+  const api = new MockAPI();
+  api.add(200, DEDICATED_ACCOUNT_CLOSED);
+  const account = await api.client().dedicatedAccounts.close(DEDICATED_ACCOUNT_CVU);
+  const request = api.last;
+  assert.deepEqual(
+    [request.method, request.url.href],
+    ["POST", `${DEDICATED_URL}/${DEDICATED_ACCOUNT_CVU}/close`],
+  );
+  assert.equal(request.body, undefined); // sin body, como un reembolso
+  assert.equal(request.headers.get("content-type"), null);
+  assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  const key = request.headers.get("idempotency-key") ?? "";
+  assert.match(key, UUID_V4);
+  assert.equal(account.lastResponse?.idempotencyKey, key);
+  assert.equal(account.constructor, DedicatedAccount);
+  assert.deepEqual(account.toJSON(), DEDICATED_ACCOUNT_CLOSED);
+});
+
+test("dedicatedAccounts.close con tu idempotencyKey; una ya cerrada vuelve igual", async () => {
+  const api = new MockAPI();
+  api.add(200, DEDICATED_ACCOUNT_CLOSED);
+  api.add(200, DEDICATED_ACCOUNT_CLOSED);
+  const accounts = api.client().dedicatedAccounts;
+  const account = await accounts.close(DEDICATED_ACCOUNT_CVU, {
+    idempotencyKey: DEDICATED_CLOSE_KEY,
+  });
+  assert.equal(api.last.headers.get("idempotency-key"), DEDICATED_CLOSE_KEY);
+  assert.equal(account.lastResponse?.idempotencyKey, DEDICATED_CLOSE_KEY);
+  // Cerrar una cerrada no es un error: la devuelve como está (200), sin cambiar closed_at.
+  const again = await accounts.close(DEDICATED_ACCOUNT_CVU);
+  assert.equal(again.lastResponse?.httpStatus, 200);
+  assert.deepEqual(again.toJSON(), account.toJSON());
+  assert.notEqual(api.last.headers.get("idempotency-key"), DEDICATED_CLOSE_KEY);
+});
+
+test("dedicatedAccounts: reusar la idempotencyKey de create en close da IDEMPOTENCY_KEY_REUSED, sin reintentos", async () => {
+  const api = new MockAPI();
+  api.addError(
+    409,
+    "IDEMPOTENCY_KEY_REUSED",
+    "Ya usaste esta Idempotency-Key con otros datos. Usá una clave nueva para cada operación.",
+  );
+  const error = await rejection(
+    api
+      .client()
+      .dedicatedAccounts.close(DEDICATED_ACCOUNT_CVU, { idempotencyKey: DEDICATED_CREATE_KEY }),
+  );
+  assert.ok(error instanceof IdempotencyError);
+  assert.equal(error.code, "IDEMPOTENCY_KEY_REUSED");
+  assert.equal(error.idempotencyKey, DEDICATED_CREATE_KEY);
+  assert.equal(api.requests.length, 1);
+});
+
+test("dedicatedAccounts: el CVU va codificado en la ruta y con la clave de la llamada", async () => {
+  const api = new MockAPI();
+  api.add(200, DEDICATED_ACCOUNT_ACTIVE);
+  await api.client().dedicatedAccounts.retrieve("../balance");
+  assert.equal(api.last.url.href, `${DEDICATED_URL}/..%2Fbalance`);
+  api.add(200, DEDICATED_ACCOUNT_CLOSED);
+  await api.client().dedicatedAccounts.close("0000 1233/x?y=#z", { apiKey: OTHER_KEY });
+  assert.equal(api.last.url.pathname, "/v1/dedicated_accounts/0000%201233%2Fx%3Fy%3D%23z/close");
+  assert.equal(api.last.url.search, "");
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+});
+
+for (const method of ["retrieve", "close"]) {
+  for (const [value, message] of [
+    ["", "cvu no puede estar vacío."],
+    ["   ", "cvu no puede estar vacío."],
+    [".", 'cvu no puede ser "." ni "..".'],
+    ["..", 'cvu no puede ser "." ni "..".'],
+  ]) {
+    test(`dedicatedAccounts.${method} rechaza el cvu ${JSON.stringify(value)}`, async () => {
+      const api = new MockAPI();
+      // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+      const untyped = api.client().dedicatedAccounts as any;
+      const error = await rejection(untyped[method](value, {}));
+      assert.ok(error instanceof RangeError);
+      assert.equal(error.message, message);
+      assert.deepEqual(api.requests, []);
+    });
+  }
+
+  test(`dedicatedAccounts.${method}: el cvu tiene que ser un string`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().dedicatedAccounts as any;
+    // Como número, un CVU pierde los ceros de adelante (y, en JavaScript, los últimos dígitos).
+    let error = await rejection(untyped[method](Number(DEDICATED_ACCOUNT_CVU), {}));
+    assert.ok(error instanceof TypeError);
+    assert.equal(error.message, "cvu tiene que ser un string, no number.");
+    error = await rejection(untyped[method](BigInt(DEDICATED_ACCOUNT_CVU), {}));
+    assert.ok(error instanceof TypeError);
+    assert.equal(error.message, "cvu tiene que ser un string, no bigint.");
+    // La DedicatedAccount entera, en vez de su cvu.
+    const account = DedicatedAccount.constructFrom(DEDICATED_ACCOUNT_ACTIVE);
+    error = await rejection(untyped[method](account, {}));
+    assert.ok(error instanceof TypeError);
+    assert.equal(error.message, "cvu tiene que ser un string, no DedicatedAccount.");
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("dedicatedAccounts: sin clave propia, cada create y cada close genera la suya", async () => {
+  const api = new MockAPI();
+  const accounts = api.client().dedicatedAccounts;
+  api.add(201, DEDICATED_ACCOUNT_ACTIVE);
+  api.add(201, DEDICATED_ACCOUNT_ACTIVE);
+  api.add(200, DEDICATED_ACCOUNT_CLOSED);
+  api.add(200, DEDICATED_ACCOUNT_CLOSED);
+  const results = [
+    await accounts.create(DEDICATED_PARAMS),
+    await accounts.create(DEDICATED_PARAMS),
+    await accounts.close(DEDICATED_ACCOUNT_CVU),
+    await accounts.close(DEDICATED_ACCOUNT_CVU),
+  ];
+  const keys = api.requests.map((request) => request.headers.get("idempotency-key") ?? "");
+  for (const key of keys) assert.match(key, UUID_V4);
+  assert.equal(new Set(keys).size, 4);
+  assert.deepEqual(
+    results.map((account) => account.lastResponse?.idempotencyKey),
+    keys,
+  );
+});
+
+test("dedicatedAccounts: las opciones se validan antes de mandar y el GET no lleva Idempotency-Key", async () => {
+  const api = new MockAPI();
+  const accounts = api.client().dedicatedAccounts;
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const untyped = accounts as any;
+  let error = await rejection(
+    accounts.create(DEDICATED_PARAMS, { idempotencyKey: "con espacios" }),
+  );
+  assert.ok(error instanceof RangeError);
+  assert.match(error.message, /^idempotencyKey tiene que tener de 1 a 255 caracteres/);
+  error = await rejection(untyped.close(DEDICATED_ACCOUNT_CVU, { idempotency_key: "k" }));
+  assert.ok(error instanceof TypeError);
+  assert.match(error.message, /¿quisiste decir idempotencyKey\?/);
+  // close va sin body: el segundo argumento son las opciones.
+  error = await rejection(untyped.close(DEDICATED_ACCOUNT_CVU, { reason: "x" }));
+  assert.ok(error instanceof TypeError);
+  assert.match(error.message, /^options no acepta "reason"/);
+  error = await rejection(untyped.retrieve(DEDICATED_ACCOUNT_CVU, { idempotencyKey: "k" }));
+  assert.ok(error instanceof RangeError);
+  assert.equal(error.message, "La Idempotency-Key solo va en los POST.");
+  assert.deepEqual(api.requests, []);
+});
+
 // --- Sandbox: test helpers --------------------------------------------------------------------
 
 const SIMULATE_PATH = `/v1/test/payments/${SANDBOX_PAYMENT_ID}/simulate_transfer`;
@@ -4186,6 +5012,35 @@ test("testHelpers.payments.simulateTransfer: los errores, con su clase y sin rei
   assert.equal(api.last.body, '{"amount":1500.505}');
   assert.equal(api.requests.length, 4); // los 4xx no se reintentan
   assert.ok(api.requests.every((request) => request.headers.get("idempotency-key") === null));
+});
+
+test("testHelpers.payments.simulateTransfer de un pago de monto abierto: amount es obligatorio", async () => {
+  const api = new MockAPI();
+  const client = api.client(SANDBOX_SECRET_KEY);
+  const helpers = client.testHelpers.payments;
+  api.add(201, SANDBOX_PAYMENT_OPEN_PENDING);
+  const payment = await client.payments.create({ description: "Donación" });
+  assert.equal(payment.amount, null);
+  assert.equal(payment.checkout_url, `https://raya.cash/sandbox/pay/${SANDBOX_PAYMENT_ID}`);
+  // Sin amount va sin body, como siempre: no hay monto exacto que simular y responde la API.
+  api.addError(400, "PARAMETER_MISSING", "Falta el parámetro amount.", { field: "amount" });
+  const error = await rejection(helpers.simulateTransfer(payment.id));
+  assert.ok(error instanceof InvalidRequestError);
+  assert.equal(error.code, "PARAMETER_MISSING");
+  assert.equal(error.param, "amount");
+  assert.equal(error.httpStatus, 400);
+  assert.equal(api.last.body, undefined);
+  // Con amount, succeeded por lo simulado (nunca failed): amount y amount_received en ese monto.
+  api.add(200, SANDBOX_PAYMENT_OPEN_SUCCEEDED);
+  const paid = await helpers.simulateTransfer(payment.id, { amount: "1500.50" });
+  assert.equal(api.last.body, '{"amount":1500.5}');
+  assert.equal(api.last.headers.get("idempotency-key"), null);
+  assert.ok(paid instanceof Payment);
+  assert.equal(paid.status, "succeeded");
+  assert.equal(paid.failure_code, null);
+  assert.deepEqual([paid.amount, paid.amount_received], [1500.5, 1500.5]);
+  assert.deepEqual(paid.toJSON(), SANDBOX_PAYMENT_OPEN_SUCCEEDED);
+  assert.equal(api.requests.length, 3); // el 400 no se reintenta
 });
 
 test("testHelpers.payments.simulateTransfer: un corte se reintenta, siempre sin Idempotency-Key", async () => {

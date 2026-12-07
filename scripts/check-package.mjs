@@ -14,8 +14,9 @@ const KEY = "raya_sk_live_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL";
 // Lo que exporta el paquete en runtime: lo de la 1.1.0 (Checkout es el alias deprecado de
 // ConnectOrder, hasta la 2.0.0) más ConnectOrder, ConnectPayout, IdentityVerification e
 // IdentityVerificationFiles (1.2.0), las clases de Raya PSP: PspBalance, PspCustomer,
-// PspCustomerBalance, PspDocumentRequest y PspTransfer (1.3.0), Invoice, del Facturador (1.4.0), y
-// Merchant (1.5.0). Sacar un nombre rompe el código de alguien.
+// PspCustomerBalance, PspDocumentRequest y PspTransfer (1.3.0), Invoice, del Facturador (1.4.0),
+// Merchant (1.5.0), y DedicatedAccount y DedicatedAccountTransfer, de las cuentas dedicadas
+// (1.6.0). Sacar un nombre rompe el código de alguien.
 const NAMES = [
   "APIConnectionError",
   "APIError",
@@ -26,6 +27,8 @@ const NAMES = [
   "ConnectOrder",
   "ConnectPayout",
   "DEFAULT_API_BASE",
+  "DedicatedAccount",
+  "DedicatedAccountTransfer",
   "Event",
   "IdempotencyError",
   "IdentityVerification",
@@ -135,6 +138,20 @@ async function merchantFetch(url, init) {
   });
 }
 
+// Cuentas dedicadas: client.dedicatedAccounts llega a dist, cerrar va sin body (el CVU en la ruta,
+// como string) y la respuesta se hidrata como DedicatedAccount.
+/** @param {string} url @param {RequestInit} init */
+async function dedicatedAccountFetch(url, init) {
+  assert.equal(url, "https://api.raya.cash/v1/dedicated_accounts/0000123360268641645335/close");
+  assert.equal(init.method, "POST");
+  assert.equal(init.body, undefined);
+  const account = { cvu: "0000123360268641645335", object: "dedicated_account", status: "closed" };
+  return new Response(JSON.stringify(account), {
+    status: 200,
+    headers: { "Raya-Request-Id": "req_check_dedicated_account" },
+  });
+}
+
 // Por el nombre del paquete (self-reference), como lo cargaría quien lo instala.
 const esm = await import("rayacash");
 const cjs = require("rayacash");
@@ -173,6 +190,10 @@ for (const [format, sdk] of Object.entries({ esm, cjs: /** @type {typeof esm} */
   const merchant = await merchants.deactivate("mch_check");
   assert.ok(merchant instanceof sdk.Merchant, `${format}: Merchant`);
   assert.equal(merchant.lastResponse?.requestId, "req_check_merchant");
+  const dedicated = new sdk.RayaClient(KEY, { fetch: dedicatedAccountFetch }).dedicatedAccounts;
+  const account = await dedicated.close("0000123360268641645335");
+  assert.ok(account instanceof sdk.DedicatedAccount, `${format}: DedicatedAccount`);
+  assert.equal(account.lastResponse?.requestId, "req_check_dedicated_account");
   // Los alias de la 1.1.0 son los mismos objetos que los de Raya Connect; client.checkout avisa
   // una vez (cada formato es una copia, con sus propios avisos).
   assert.equal(sdk.Checkout, sdk.ConnectOrder, `${format}: Checkout`);

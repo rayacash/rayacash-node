@@ -24,6 +24,12 @@
 //   });
 //   const payment = await client.payments.create({ amount: 15000, merchant: merchant.id });
 //
+// Cuentas dedicadas (un CVU fijo para cada cliente que te paga): lo que llega a su CVU se suma a
+// tu saldo como un cobro y te lo avisamos con el webhook dedicated_account.transfer_received:
+//
+//   const account = await client.dedicatedAccounts.create({ amount: 45000 }, { idempotencyKey });
+//   console.log(account.cvu, account.alias);
+//
 // Raya Connect, apps y cuentas conectadas (cobrar a nombre de otra cuenta, con tu comisión):
 //
 //   const token = await client.oauth.token({ client_id, client_secret, code, redirect_uri });
@@ -79,6 +85,17 @@ export type {
   ConnectPayoutService,
   ConnectService,
 } from "./connectService.ts";
+export type { DedicatedAccountClosedBy, DedicatedAccountStatus } from "./dedicatedAccount.ts";
+export { DedicatedAccount } from "./dedicatedAccount.ts";
+export type {
+  DedicatedAccountCreateParams,
+  DedicatedAccountService,
+} from "./dedicatedAccountService.ts";
+export type {
+  DedicatedAccountTransferReturnReason,
+  DedicatedAccountTransferStatus,
+} from "./dedicatedAccountTransfer.ts";
+export { DedicatedAccountTransfer } from "./dedicatedAccountTransfer.ts";
 // Los nombres de la 1.1.0, deprecados hasta la 2.0.0: ver deprecated.ts.
 export type {
   CheckoutBackUrlsParams,

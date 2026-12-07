@@ -3,6 +3,7 @@
 // Si un tipo de retorno cambia sin querer, `is<…>()` deja de compilar.
 
 import {
+  type Amount,
   type APIError,
   type Balance,
   type Checkout,
@@ -26,12 +27,22 @@ import {
   type ConnectPayoutStatus,
   type ConnectService,
   config,
+  type DedicatedAccount,
+  type DedicatedAccountClosedBy,
+  type DedicatedAccountCreateParams,
+  type DedicatedAccountService,
+  type DedicatedAccountStatus,
+  type DedicatedAccountTransfer,
+  type DedicatedAccountTransferReturnReason,
+  type DedicatedAccountTransferStatus,
   type Event,
   type EventType,
   Balance as GlobalBalance,
   Checkout as GlobalCheckout,
   ConnectOrder as GlobalConnectOrder,
   ConnectPayout as GlobalConnectPayout,
+  DedicatedAccount as GlobalDedicatedAccount,
+  DedicatedAccountTransfer as GlobalDedicatedAccountTransfer,
   IdentityVerification as GlobalIdentityVerification,
   Invoice as GlobalInvoice,
   Merchant as GlobalMerchant,
@@ -164,6 +175,15 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   check<PaymentCreateParams["merchant"]>().is<string | null | undefined>();
   check(await client.payments.create({ amount: 15000, merchant: "mch_x" })).is<Payment>();
   check(await client.payments.create({ amount: 15000, merchant: null })).is<Payment>();
+  // Monto abierto (1.6.0): amount es opcional al crear y el de un pago puede ser null (hasta que
+  // llega la transferencia de un pago de monto abierto).
+  check(payment.amount).is<number | null>();
+  check<Payment["amount"]>().is<number | null>();
+  check(payment.amount_received).is<number | null>();
+  check<PaymentCreateParams["amount"]>().is<Amount | null | undefined>();
+  check(await client.payments.create({})).is<Payment>();
+  check(await client.payments.create({ amount: null }, { idempotencyKey: "k" })).is<Payment>();
+  check(await client.payments.create({ description: "Donación" })).is<Payment>();
 
   // Merchants: con tu clave secreta (también la de prueba de un sandbox).
   check(client.payments.merchants).is<MerchantService>();
@@ -220,6 +240,71 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   check(await merchant.deactivate()).is<Merchant>();
   check(await merchant.reactivate({ idempotencyKey: "k" })).is<Merchant>();
   check(await client.payments.create({ amount: 15000, merchant: merchant.id })).is<Payment>();
+
+  // Cuentas dedicadas (1.6.0): con tu clave secreta, solo en tu cuenta real. Todo es opcional al
+  // crear y la cuenta se identifica por su cvu (un string).
+  check(client.dedicatedAccounts).is<DedicatedAccountService>();
+  check<DedicatedAccountCreateParams["alias"]>().is<string | null | undefined>();
+  check<DedicatedAccountCreateParams["amount"]>().is<Amount | null | undefined>();
+  check<DedicatedAccountCreateParams["single_use"]>().is<boolean | null | undefined>();
+  check<DedicatedAccountCreateParams["description"]>().is<string | null | undefined>();
+  check<DedicatedAccountCreateParams["external_reference"]>().is<string | null | undefined>();
+  check<DedicatedAccountCreateParams["metadata"]>().is<Record<string, string> | null | undefined>();
+  const dedicatedParams: DedicatedAccountCreateParams = {
+    alias: "cliente.8812",
+    amount: "45000.50",
+    single_use: true,
+    description: "Cuenta del cliente 8812",
+    external_reference: "cliente-8812",
+    metadata: { cliente_id: "8812" },
+  };
+  const account = await client.dedicatedAccounts.create(dedicatedParams, { idempotencyKey: "k" });
+  check(account).is<DedicatedAccount>();
+  check(account.lastResponse).is<RayaResponse | null>();
+  check(account.cvu).is<string>();
+  check(account.object).is<"dedicated_account">();
+  check(account.alias).is<string | null>();
+  check(account.holder_name).is<string>();
+  check(account.status).is<DedicatedAccountStatus>();
+  check(account.amount).is<number | null>();
+  check(account.single_use).is<boolean>();
+  check(account.currency).is<"ARS">();
+  check(account.description).is<string | null>();
+  check(account.external_reference).is<string | null>();
+  check(account.metadata).is<Record<string, string>>();
+  check(account.created_at).is<string>();
+  check(account.closed_at).is<string | null>();
+  check(account.closed_by).is<DedicatedAccountClosedBy | null>();
+  // status y closed_by son strings abiertos: los conocidos se autocompletan y cualquier otro
+  // string también vale.
+  check<DedicatedAccountClosedBy>().is<"account" | "raya" | "single_use" | (string & {})>();
+  check<DedicatedAccountClosedBy>("single_use");
+  check<DedicatedAccountClosedBy>("otro_motivo");
+  check<DedicatedAccountStatus>().is<"active" | "closed" | (string & {})>();
+  check<DedicatedAccountStatus>("frozen");
+  check(await client.dedicatedAccounts.create()).is<DedicatedAccount>();
+  check(await client.dedicatedAccounts.create({})).is<DedicatedAccount>();
+  check(
+    await client.dedicatedAccounts.create({ amount: null, alias: null }),
+  ).is<DedicatedAccount>();
+  check(
+    await client.dedicatedAccounts.create({ amount: 45000, single_use: true }),
+  ).is<DedicatedAccount>();
+  check(await client.dedicatedAccounts.create({ single_use: false })).is<DedicatedAccount>();
+  check(await client.dedicatedAccounts.create({ single_use: null })).is<DedicatedAccount>();
+  check(
+    await client.dedicatedAccounts.create(undefined, { timeout: 90_000 }),
+  ).is<DedicatedAccount>();
+  check(await client.dedicatedAccounts.retrieve(account.cvu)).is<DedicatedAccount>();
+  check(
+    await client.dedicatedAccounts.retrieve("0000123360268641645335", { timeout: 5_000 }),
+  ).is<DedicatedAccount>();
+  check(await client.dedicatedAccounts.close(account.cvu)).is<DedicatedAccount>();
+  check(
+    await client.dedicatedAccounts.close(account.cvu, { idempotencyKey: "k" }),
+  ).is<DedicatedAccount>();
+  check(await account.close()).is<DedicatedAccount>();
+  check(await account.close({ idempotencyKey: "k" })).is<DedicatedAccount>();
 
   // Raya Connect.
   const token = await client.oauth.token({
@@ -691,6 +776,8 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   check(event.data.object).is<
     | Transfer
     | Payment
+    | DedicatedAccount
+    | DedicatedAccountTransfer
     | ConnectOrder
     | IdentityVerification
     | Invoice
@@ -698,6 +785,12 @@ export async function clientStyle(client: RayaClient): Promise<void> {
     | PspTransfer
     | PspDocumentRequest
     | RayaObject
+  >();
+  check<Extract<EventType, `dedicated_account.${string}`>>().is<
+    | "dedicated_account.created"
+    | "dedicated_account.transfer_received"
+    | "dedicated_account.transfer_returned"
+    | "dedicated_account.closed"
   >();
   check<Extract<EventType, `identity.${string}`>>().is<
     | "identity.verification.verified"
@@ -728,6 +821,34 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   if (object instanceof GlobalPspCustomer) check(object).is<PspCustomer>();
   if (object instanceof GlobalPspTransfer) check(object).is<PspTransfer>();
   if (object instanceof GlobalPspDocumentRequest) check(object).is<PspDocumentRequest>();
+  if (object instanceof GlobalDedicatedAccount) check(object).is<DedicatedAccount>();
+  if (object instanceof GlobalDedicatedAccountTransfer) {
+    check(object).is<DedicatedAccountTransfer>();
+    check(object.id).is<string>();
+    check(object.object).is<"dedicated_account.transfer">();
+    check(object.dedicated_account).is<string>();
+    check(object.status).is<DedicatedAccountTransferStatus>();
+    check(object.amount).is<number | null>();
+    check(object.currency).is<"ARS">();
+    check(object.payer).is<DedicatedAccountTransfer.Payer | null>();
+    check(object.payer?.tax_id).is<string | null>();
+    check(object.reference).is<string | null>();
+    check(object.external_reference).is<string | null>();
+    check(object.metadata).is<Record<string, string>>();
+    check(object.return_reason).is<DedicatedAccountTransferReturnReason | null>();
+    check(object.created_at).is<string>();
+    check(object.returned_at).is<string | null>();
+  }
+  // status y return_reason son strings abiertos: los conocidos y cualquier otro string.
+  check<DedicatedAccountTransferStatus>().is<"received" | "returned" | (string & {})>();
+  check<DedicatedAccountTransferReturnReason>().is<
+    | "amount_mismatch"
+    | "account_closed"
+    | "account_unavailable"
+    | "amount_not_supported"
+    | (string & {})
+  >();
+  check<DedicatedAccountTransferReturnReason>("otro_motivo");
 
   // @ts-expect-error: la idempotencyKey es obligatoria en transfers.create.
   await client.transfers.create({ amount: 1, destination: "x" });
@@ -941,6 +1062,34 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   await client.payments.merchants.list({}, { idempotencyKey: "k" });
   // @ts-expect-error: el id es un string.
   await client.payments.merchants.retrieve(1234);
+  // @ts-expect-error: el cvu es un string (como número perdería los ceros de adelante).
+  await client.dedicatedAccounts.retrieve(Number(account.cvu));
+  // @ts-expect-error: el cvu es un string, no la DedicatedAccount entera.
+  await client.dedicatedAccounts.close(account);
+  // @ts-expect-error: va en las opciones, no en los parámetros.
+  await client.dedicatedAccounts.create({ amount: 45000, idempotencyKey: "k" });
+  // @ts-expect-error: amount no acepta booleans.
+  await client.dedicatedAccounts.create({ amount: true });
+  // @ts-expect-error: el status no se elige al crear.
+  await client.dedicatedAccounts.create({ status: "active" });
+  // @ts-expect-error: metadata es de string a string.
+  await client.dedicatedAccounts.create({ metadata: { cliente_id: 8812 } });
+  // @ts-expect-error: alias es un string.
+  await client.dedicatedAccounts.create({ alias: 881234 });
+  // @ts-expect-error: single_use es true o false, no un string.
+  await client.dedicatedAccounts.create({ single_use: "true" });
+  // @ts-expect-error: single_use es true o false, no un número.
+  await client.dedicatedAccounts.create({ single_use: 1 });
+  // @ts-expect-error: el nombre es el de la API (single_use), no singleUse.
+  await client.dedicatedAccounts.create({ singleUse: true });
+  // @ts-expect-error: close va sin body: solo el cvu y las opciones.
+  await client.dedicatedAccounts.close("0000123360268641645335", { reason: "x" });
+  // @ts-expect-error: los GET no llevan idempotencyKey.
+  await client.dedicatedAccounts.retrieve("0000123360268641645335", { idempotencyKey: "k" });
+  // @ts-expect-error: retrieve necesita el cvu.
+  await client.dedicatedAccounts.retrieve();
+  // @ts-expect-error: closed_by es un string abierto, pero un string (no un boolean).
+  check<DedicatedAccountClosedBy>(true);
 }
 
 export async function globalStyle(): Promise<void> {
@@ -960,6 +1109,9 @@ export async function globalStyle(): Promise<void> {
   check(GlobalPayment.constructFrom({ object: "payment" })).is<Payment>();
   check(await GlobalPayment.simulateTransfer("id")).is<Payment | ConnectOrder>();
   check(await GlobalPayment.simulateTransfer("id", { amount: 1000 })).is<Payment | ConnectOrder>();
+  // Sin amount: un pago de monto abierto, también en el estilo global.
+  check(await GlobalPayment.create({})).is<Payment>();
+  check(await GlobalPayment.create({ amount: null, description: "Donación" })).is<Payment>();
   // @ts-expect-error: tampoco en el estilo global: el helper no lleva Idempotency-Key.
   await GlobalPayment.simulateTransfer("id", null, { idempotencyKey: "k" });
 
@@ -1078,6 +1230,30 @@ export async function globalStyle(): Promise<void> {
   await GlobalMerchant.update({ descriptor: "PANADERIA" });
   // @ts-expect-error: tampoco en el estilo global: los GET no llevan idempotencyKey.
   await GlobalMerchant.retrieve("mch_x", { idempotencyKey: "k" });
+
+  // Cuentas dedicadas: create, retrieve y close estáticos, y close() de la instancia.
+  const dedicated = await GlobalDedicatedAccount.create(
+    { amount: 45000, external_reference: "cliente-8812" },
+    { idempotencyKey: "k" },
+  );
+  check(dedicated).is<DedicatedAccount>();
+  check(await GlobalDedicatedAccount.create()).is<DedicatedAccount>();
+  check(await GlobalDedicatedAccount.retrieve(dedicated.cvu)).is<DedicatedAccount>();
+  check(await GlobalDedicatedAccount.close(dedicated.cvu)).is<DedicatedAccount>();
+  check(
+    await GlobalDedicatedAccount.close(dedicated.cvu, { idempotencyKey: "k" }),
+  ).is<DedicatedAccount>();
+  check(await dedicated.close()).is<DedicatedAccount>();
+  check(
+    GlobalDedicatedAccount.constructFrom({ object: "dedicated_account" }),
+  ).is<DedicatedAccount>();
+  check(
+    GlobalDedicatedAccountTransfer.constructFrom({ object: "dedicated_account.transfer" }),
+  ).is<DedicatedAccountTransfer>();
+  // @ts-expect-error: tampoco en el estilo global: el close estático necesita el cvu.
+  await GlobalDedicatedAccount.close();
+  // @ts-expect-error: tampoco en el estilo global: los GET no llevan idempotencyKey.
+  await GlobalDedicatedAccount.retrieve(dedicated.cvu, { idempotencyKey: "k" });
 }
 
 // Los nombres de la 1.1.0, deprecados hasta la 2.0.0: el código escrito para la 1.1.0 tiene que

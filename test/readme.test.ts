@@ -8,7 +8,11 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { MERCHANT_OTHER_INACTIVE, MERCHANT_TAX_ID } from "./fixtures.ts";
+import {
+  DEDICATED_TRANSFER_RECEIVED,
+  MERCHANT_OTHER_INACTIVE,
+  MERCHANT_TAX_ID,
+} from "./fixtures.ts";
 import { isolate } from "./helpers.ts";
 
 isolate();
@@ -483,6 +487,103 @@ test("las claves restringidas: sus 2 códigos en «Errores» y en «Seguridad»,
   assert.ok(security.includes(sharedIp));
 });
 
+test("ACCOUNT_DESTINATION_NOT_ALLOWED en «Errores» y en «Seguridad»: la cuenta, no la clave", () => {
+  // La marca de la cuenta (la pone Raya): con cualquier clave, y rotarla no la cambia.
+  const row =
+    readmeSection("Errores")
+      .split("\n")
+      .find((line) => line.startsWith("| `PermissionDeniedError` | 403 | ")) ?? "";
+  const [, , codes = "", whatToDo = ""] = row.split(" | ");
+  const list = codes.split(", ");
+  assert.ok(list.includes("`ACCOUNT_DESTINATION_NOT_ALLOWED`"), codes);
+  // Justo después del de la clave restringida, como en el catálogo.
+  assert.equal(
+    list.indexOf("`ACCOUNT_DESTINATION_NOT_ALLOWED`"),
+    list.indexOf("`API_KEY_DESTINATION_NOT_ALLOWED`") + 1,
+  );
+  assert.ok(
+    whatToDo.includes(
+      "`ACCOUNT_DESTINATION_NOT_ALLOWED`: tu cuenta solo puede transferir a cuentas del mismo titular, con cualquier clave",
+    ),
+    whatToDo,
+  );
+  const security = readmeSection("Seguridad");
+  assert.ok(security.includes('`code === "ACCOUNT_DESTINATION_NOT_ALLOWED"`'));
+  assert.ok(security.includes("rotarla no lo cambia"));
+});
+
+test("PAYOUTS_NOT_ACTIVATED en «Antes de empezar», «Raya Connect» y «Errores»", () => {
+  const transferencias = "[Transferencias](https://raya.cash/dashboard/connect/payouts)";
+  const before = readmeSection("Antes de empezar").split("\n");
+  const item = before.find((line) => line.startsWith("6. **Para enviar [payouts](#payouts):**"));
+  assert.ok(item, "falta el punto de los payouts");
+  assert.ok(item.includes(transferencias), item);
+  assert.ok(item.includes("hasta que la aprobemos, crear un payout da `PAYOUTS_NOT_ACTIVATED`"));
+  assert.ok(item.includes("`PAYOUT_ORIGIN_UNAVAILABLE`"), item);
+  // En Payouts va antes de PAYOUT_ORIGIN_UNAVAILABLE: la API mira primero la activación.
+  const connect = readmeSection("Raya Connect");
+  const notActivated = connect.indexOf('`code === "PAYOUTS_NOT_ACTIVATED"`');
+  assert.ok(notActivated > 0, "falta en «Raya Connect»");
+  assert.ok(notActivated < connect.indexOf('`code === "PAYOUT_ORIGIN_UNAVAILABLE"`'));
+  const bullet = connect.split("\n").find((line) => line.includes("PAYOUTS_NOT_ACTIVATED")) ?? "";
+  for (const text of [transferencias, "no se descuenta nada", "`retrieve` y `list` funcionan"]) {
+    assert.ok(bullet.includes(text), text);
+  }
+  // En «Errores», en la fila del 403: entre los códigos y en «Qué hacer».
+  const row =
+    readmeSection("Errores")
+      .split("\n")
+      .find((line) => line.startsWith("| `PermissionDeniedError` | 403 | ")) ?? "";
+  const [, , codes = "", whatToDo = ""] = row.split(" | ");
+  assert.ok(codes.split(", ").includes("`PAYOUTS_NOT_ACTIVATED`"), codes);
+  assert.ok(
+    whatToDo.includes(
+      "`PAYOUTS_NOT_ACTIVATED`: activá los payouts desde Negocios › Connect › Transferencias",
+    ),
+    whatToDo,
+  );
+  // Sin porcentajes ni el banco: la comisión y el origen no son parte de la activación.
+  for (const text of [item, bullet]) {
+    assert.doesNotMatch(text, /\d\s?%|banco/i, text);
+  }
+});
+
+test("TRANSFERS_NOT_ENABLED en «Antes de empezar» y en «Errores»: deshabilitadas por defecto", () => {
+  // Crear transferencias viene deshabilitado en todas las cuentas y lo habilita Raya, a pedido por
+  // soporte@raya.cash (consultar y listar no cambia).
+  const item =
+    readmeSection("Antes de empezar")
+      .split("\n")
+      .find((line) => line.includes("`TRANSFERS_NOT_ENABLED`")) ?? "";
+  assert.match(item, /^\d+\. \*\*Para enviar transferencias desde tu saldo:\*\*/);
+  for (const text of [
+    "vienen deshabilitadas",
+    "escribinos a soporte@raya.cash para habilitarlas",
+    "`transfers.create` da `TRANSFERS_NOT_ENABLED`",
+    "Consultar y listar tus transferencias funciona igual.",
+  ]) {
+    assert.ok(item.includes(text), text);
+  }
+  // En «Errores», en la fila del 403: justo después de PAYOUTS_NOT_ACTIVATED, como en el catálogo.
+  const row =
+    readmeSection("Errores")
+      .split("\n")
+      .find((line) => line.startsWith("| `PermissionDeniedError` | 403 | ")) ?? "";
+  const [, , codes = "", whatToDo = ""] = row.split(" | ");
+  const list = codes.split(", ");
+  assert.ok(list.includes("`TRANSFERS_NOT_ENABLED`"), codes);
+  assert.equal(
+    list.indexOf("`TRANSFERS_NOT_ENABLED`"),
+    list.indexOf("`PAYOUTS_NOT_ACTIVATED`") + 1,
+  );
+  assert.ok(
+    whatToDo.includes(
+      "`TRANSFERS_NOT_ENABLED`: escribinos a soporte@raya.cash para habilitar las transferencias por API en tu cuenta",
+    ),
+    whatToDo,
+  );
+});
+
 const MERCHANT_CODES = ["MERCHANT_NOT_FOUND", "MERCHANT_STATUS_CONFLICT", "DESCRIPTOR_REJECTED"];
 const MERCHANT_EXAMPLE = path.join("examples", "cobrar-a-nombre-de-un-merchant.mjs");
 
@@ -497,14 +598,16 @@ function taxIdIsValid(taxId: string): boolean {
 }
 
 test("la sección Merchants: después de Paginación, en el índice y con la referencia", () => {
+  // Desde la 1.6.0 la sigue «Cuentas dedicadas» (antes, «Identidad»).
   assert.ok(
     README.includes(
-      "\n- [Paginación](#paginación)\n- [Merchants](#merchants)\n- [Identidad](#identidad)\n",
+      "\n- [Paginación](#paginación)\n- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n",
     ),
-    "falta en el índice, entre Paginación e Identidad",
+    "falta en el índice, entre Paginación y Cuentas dedicadas",
   );
   const start = README.indexOf("\n## Merchants\n");
   assert.ok(README.indexOf("\n## Paginación\n") < start, "va después de «Paginación»");
+  assert.ok(start < README.indexOf("\n## Cuentas dedicadas\n"), "va antes de «Cuentas dedicadas»");
   assert.ok(start < README.indexOf("\n## Identidad\n"), "va antes de «Identidad»");
   const section = readmeSection("Merchants");
   for (const text of [
@@ -654,6 +757,351 @@ test("los merchants: el descriptor lo verificamos nosotros, sin nombrar al banco
   assert.ok(example.includes('console.log("No aceptamos ese descriptor. Probá con otro.");'));
 });
 
+// Las cuentas dedicadas (1.6.0): la sección, su ejemplo, su bloque del CHANGELOG y su código.
+const DEDICATED_EXAMPLE = path.join("examples", "cuentas-dedicadas.mjs");
+const DEDICATED_SOURCES = [
+  path.join("src", "dedicatedAccount.ts"),
+  path.join("src", "dedicatedAccountService.ts"),
+  path.join("src", "dedicatedAccountTransfer.ts"),
+];
+// Los 4 eventos, con el texto de webhooks/events.py de la API (el mismo de la referencia).
+const DEDICATED_EVENTS: Array<[string, string]> = [
+  [
+    "dedicated_account.created",
+    "Creaste una cuenta dedicada: su CVU ya puede recibir transferencias.",
+  ],
+  [
+    "dedicated_account.transfer_received",
+    "Llegó una transferencia al CVU de una cuenta dedicada y la aceptamos.",
+  ],
+  [
+    "dedicated_account.transfer_returned",
+    "Devolvimos a quien la hizo una transferencia a una cuenta dedicada que no aceptamos: por " +
+      "ejemplo, por otro monto que el de la cuenta o porque la cuenta estaba cerrada.",
+  ],
+  [
+    "dedicated_account.closed",
+    "Se cerró una cuenta dedicada: las transferencias que lleguen a su CVU se devuelven a quien " +
+      "las hizo.",
+  ],
+];
+// API_NOT_ENABLED va solo entre los errores de la sección, con esta oración: ningún aviso aparte de
+// habilitación por cuenta, nunca «piloto».
+const DEDICATED_NOT_ENABLED =
+  "Si tu cuenta todavía no tiene las cuentas dedicadas habilitadas, `create`, `retrieve` y " +
+  '`close` dan `PermissionDeniedError` con `code === "API_NOT_ENABLED"`: escribinos a ' +
+  "soporte@raya.cash.";
+
+/** El bloque de las cuentas dedicadas en la entrada de la 1.6.0 del CHANGELOG: párrafo y bullets. */
+function changelogDedicatedBlock(): string {
+  const changelog = readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
+  const start = changelog.indexOf("\nCuentas dedicadas: ");
+  assert.ok(start > 0, "falta el bloque de las cuentas dedicadas en el CHANGELOG");
+  const bullets = changelog.indexOf("\n\n- ", start);
+  return changelog.slice(start, changelog.indexOf("\n\n", bullets + 1));
+}
+
+test("la sección Cuentas dedicadas: después de Merchants, en el índice y con la referencia", () => {
+  assert.ok(
+    README.includes(
+      "\n- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n- [Identidad](#identidad)\n",
+    ),
+    "falta en el índice, entre Merchants e Identidad",
+  );
+  const start = README.indexOf("\n## Cuentas dedicadas\n");
+  assert.ok(README.indexOf("\n## Merchants\n") < start, "va después de «Merchants»");
+  assert.ok(start < README.indexOf("\n## Identidad\n"), "va antes de «Identidad»");
+  const section = readmeSection("Cuentas dedicadas");
+  for (const text of [
+    "https://raya.cash/api/dedicated-accounts",
+    DEDICATED_NOT_ENABLED,
+    "`201`",
+    "hasta 45 s",
+    '`code === "PARAMETER_INVALID"` y `error.param` en `alias`',
+    '`code === "ALIAS_UNAVAILABLE"`',
+    '`code === "BANK_UNAVAILABLE"` y `error.retryAfter` en 120',
+    "el SDK no reintenta solo",
+    "`error.data.limit` en `daily`",
+    '`code === "TEMPORARILY_UNAVAILABLE"`',
+    '`code === "MERCHANT_NOT_CONFIGURED"`',
+    '`code === "DEDICATED_ACCOUNT_NOT_FOUND"`',
+    '`code === "DESTINATION_NOT_SUPPORTED"`',
+    "`SANDBOX_NOT_SUPPORTED`",
+    "`dat_…`",
+    "`event.data.object.id`",
+    "hasta 30 días",
+    "99999999.99",
+    "como número perdería los ceros de adelante",
+    "existe desde la 1.6.0",
+    DEDICATED_EXAMPLE,
+    // El tope cuenta también las altas que no se crearon; sin respuesta o con un 500, la cuenta
+    // pudo crearse: se reintenta con la misma clave.
+    "cada alta que intentás, también las que no se crearon, suma a un tope por día",
+    "reintentá con la misma `idempotencyKey`, nunca con otra",
+    // Los eventos registran lo que aceptamos y devolvemos (lo demás, por soporte), y solo las
+    // transferencias tienen `id`: la cuenta no tiene, así que sus eventos van por `event.id`.
+    "los webhooks son el registro de lo que aceptamos y devolvemos",
+    "escribinos a soporte@raya.cash con el CVU, la fecha y el monto",
+    "Deduplicá cada transferencia por `event.data.object.id` (`dat_…`) y los demás eventos " +
+      "por `event.id`",
+  ]) {
+    assert.ok(section.includes(text), text);
+  }
+  assert.doesNotMatch(section, /Deduplicá por `event\.data\.object\.id`/);
+  assert.doesNotMatch(section, /cada cuenta nueva/);
+  // Los 3 métodos, los 2 estados, los 4 eventos (con el texto de la API) y los 4 motivos.
+  for (const method of ["create(", "retrieve(", "close("]) {
+    assert.ok(section.includes(`| \`client.dedicatedAccounts.${method}`), method);
+  }
+  for (const status of ["active", "closed"]) {
+    assert.ok(section.includes(`| \`${status}\` |`), status);
+  }
+  for (const [type, description] of DEDICATED_EVENTS) {
+    assert.ok(section.includes(`| \`${type}\` | ${description} |`), type);
+  }
+  for (const reason of [
+    "amount_mismatch",
+    "account_closed",
+    "account_unavailable",
+    "amount_not_supported",
+  ]) {
+    assert.ok(section.includes(`| \`${reason}\` |`), reason);
+  }
+  // En el estilo global, close es estático (con el cvu) y de la instancia.
+  assert.ok(section.includes("`DedicatedAccount.create`, `retrieve` y `close(cvu)`"));
+  assert.ok(section.includes("`account.close()`"));
+});
+
+test("la sección Cuentas dedicadas: las de un solo uso (single_use), con lo que hacemos con cada transferencia", () => {
+  const section = readmeSection("Cuentas dedicadas");
+  // El parámetro, en el paso 1 del flujo.
+  const flow = section.slice(section.indexOf("El flujo:"));
+  assert.ok(flow.includes("con `single_use: true` (acepta una sola transferencia)"));
+  // Su bullet va justo después del de amount (la primera que aceptamos depende del monto).
+  const bullets = section.split("\n").filter((line) => line.startsWith("- **"));
+  const index = bullets.findIndex((line) => line.startsWith("- **De un solo uso:** "));
+  assert.ok(index > 0, "falta el bullet «De un solo uso»");
+  assert.ok(bullets[index - 1]?.startsWith("- **Con `amount`**"), bullets[index - 1]);
+  const bullet = bullets[index] ?? "";
+  for (const text of [
+    "con `single_use: true`, la cuenta acepta una sola transferencia",
+    "Con la primera que aceptamos (si tiene `amount`, la primera por exactamente ese monto) la " +
+      "cerramos sola",
+    "con `closed_by` en `single_use` y `closed_at` en cuándo la aceptamos",
+    "te llegan `dedicated_account.transfer_received` y `dedicated_account.closed`, en cualquier orden",
+    "Las que no aceptamos (por otro monto o por más de 99999999.99) no la usan: las devolvemos y " +
+      "la cuenta sigue `active`",
+    "Si llegan dos a la vez, aceptamos una sola y devolvemos la otra",
+    "las que lleguen después de usada las devolvemos (`account_closed`)",
+    "ya no se le puede transferir (se rechaza antes de salir)",
+    "Podés cerrarla antes de que se use (`closed_by` en `account`)",
+    "cerrar una ya usada la devuelve como está",
+    "Sin `single_use` (o con `false` o `null`), la cuenta no se cierra sola: sigue aceptando las " +
+      "transferencias que cumplen sus reglas (como `amount`) hasta que se cierra",
+  ]) {
+    assert.ok(bullet.includes(text), text);
+  }
+  // closed_by suma single_use y es un string abierto; single_use lo valida la API.
+  const closed = section.split("\n").find((line) => line.startsWith("| `closed` |")) ?? "";
+  assert.ok(
+    closed.includes(
+      "`account` (vos), `raya` (nosotros) o `single_use` (era de un solo uso y ya aceptamos su " +
+        "transferencia); es un string abierto",
+    ),
+    closed,
+  );
+  assert.ok(section.includes("que `single_use` sea `true` o `false`"));
+});
+
+test("la sección Cuentas dedicadas sigue el flujo en orden", () => {
+  // Crear → lo que llega (aceptado o devuelto) → retrieve → close.
+  const section = readmeSection("Cuentas dedicadas");
+  const flow = section.slice(section.indexOf("El flujo:"));
+  const positions = [
+    "dedicatedAccounts.create(",
+    "dedicated_account.transfer_received",
+    "dedicated_account.transfer_returned",
+    "dedicatedAccounts.retrieve(",
+    "dedicatedAccounts.close(",
+  ].map((step) => flow.indexOf(step));
+  assert.ok(
+    positions.every((position) => position >= 0),
+    String(positions),
+  );
+  assert.deepEqual(
+    positions,
+    [...positions].sort((a, b) => a - b),
+    "el flujo está desordenado",
+  );
+  // El alta es la del ejemplo de la referencia (amount, description, external_reference y
+  // metadata, sin alias), con su idempotencyKey; retrieve y close, con el cvu.
+  const create = flow.indexOf("dedicatedAccounts.create(");
+  const call = flow.slice(create, flow.indexOf("```", create));
+  for (const text of [
+    "amount: 45000",
+    'description: "Cuenta del cliente 8812"',
+    'external_reference: "cliente-8812"',
+    'metadata: { cliente_id: "8812" }',
+    "{ idempotencyKey: ",
+  ]) {
+    assert.ok(call.includes(text), text);
+  }
+  assert.doesNotMatch(call, /alias:/);
+  assert.ok(flow.includes("dedicatedAccounts.retrieve(account.cvu)"));
+  assert.ok(flow.includes("dedicatedAccounts.close(account.cvu)"));
+});
+
+test("las cuentas dedicadas en «Antes de empezar», «Errores», «Idempotencia», «Webhooks», «Sandbox» y «Seguridad»", () => {
+  // El punto nuevo va al final de «Antes de empezar» (el 12): los anteriores no cambian de número.
+  const item =
+    readmeSection("Antes de empezar")
+      .split("\n")
+      .find((line) => line.includes("[cuentas dedicadas](#cuentas-dedicadas)")) ?? "";
+  assert.match(
+    item,
+    /^12\. \*\*Para darles un CVU fijo a los clientes que te pagan, con \[cuentas dedicadas\]/,
+  );
+  for (const text of ["(punto 3)", "«Cuentas dedicadas»", "(#sandbox)"]) {
+    assert.ok(item.includes(text), text);
+  }
+  // Sin habilitación por cuenta: API_NOT_ENABLED va solo entre los errores de la sección.
+  assert.doesNotMatch(item, /API_NOT_ENABLED|habilit|piloto/i, item);
+  // «Errores»: cada código cierra su fila, como en el catálogo.
+  const errors = readmeSection("Errores");
+  const codes = (start: string): string[] => {
+    const row = errors.split("\n").find((line) => line.startsWith(start)) ?? "";
+    return (row.split(" | ")[2] ?? "").split(", ");
+  };
+  const notFound = codes("| `NotFoundError` (subclase de la anterior) | 404 | ");
+  assert.deepEqual(notFound.slice(-2), ["`MERCHANT_NOT_FOUND`", "`DEDICATED_ACCOUNT_NOT_FOUND`"]);
+  const unprocessable = codes("| `UnprocessableEntityError` | 422 | ");
+  assert.deepEqual(unprocessable.slice(-2), ["`DESCRIPTOR_REJECTED`", "`ALIAS_UNAVAILABLE`"]);
+  assert.ok(
+    errors.includes(
+      "`ALIAS_UNAVAILABLE`: el alias que pediste para una [cuenta dedicada](#cuentas-dedicadas) " +
+        "no está disponible (`error.data.field` en `alias`): probá con otro.",
+    ),
+  );
+  assert.ok(
+    readmeSection("Idempotencia").includes(
+      "las de las cuentas dedicadas (`dedicatedAccounts.create` y `close`)",
+    ),
+  );
+  const webhooks = readmeSection("Webhooks");
+  for (const [type] of DEDICATED_EVENTS) assert.ok(webhooks.includes(`\`${type}\``), type);
+  assert.ok(webhooks.includes("grupo «Cuentas dedicadas»"));
+  const notYet =
+    readmeSection("Sandbox")
+      .split("\n")
+      .find((line) => line.startsWith("- **Todavía no está disponible en el sandbox:**")) ?? "";
+  assert.ok(notYet.includes("las cuentas dedicadas (`dedicatedAccounts.*`)"), notYet);
+  const security = readmeSection("Seguridad");
+  assert.ok(
+    security.includes(
+      "El `payer` de las transferencias a una [cuenta dedicada](#cuentas-dedicadas)",
+    ),
+  );
+  // La nota del payer termina en que son datos personales, sin la oración de `description`,
+  // `external_reference` y `metadata`; la sección no tiene una nota de datos personales.
+  const payer =
+    security
+      .split("\n")
+      .find((line) =>
+        line.startsWith(
+          "- El `payer` de las transferencias a una [cuenta dedicada](#cuentas-dedicadas)",
+        ),
+      ) ?? "";
+  assert.ok(
+    payer.endsWith(
+      "también son datos personales: no los escribas en logs (`console.log(event)` los muestra).",
+    ),
+    payer,
+  );
+  assert.doesNotMatch(payer, /sensibles|`description`|`external_reference`|`metadata`/, payer);
+  assert.doesNotMatch(
+    readmeSection("Cuentas dedicadas"),
+    /\*\*Datos personales:\*\*|datos personales sensibles/,
+  );
+});
+
+test("las cuentas dedicadas: sin un caso de uso puntual, «piloto», habilitación por cuenta, quién emite el CVU ni el banco", () => {
+  // La sección del README (la página de npm), su bloque del CHANGELOG, el ejemplo y el código nuevo
+  // (sus comentarios llegan a dist/) no nombran ningún caso de uso puntual, nunca dicen «piloto» ni
+  // que se habilitan por cuenta (API_NOT_ENABLED va solo entre los errores) y no nombran al titular
+  // legal de los CVU, su CUIT, los pools, los interruptores ni a quién procesa las transferencias.
+  // Tampoco dicen que el banco hace algo.
+  const read = (file: string): string => readFileSync(path.join(ROOT, file), "utf8");
+  const docs: [string, string][] = [
+    ["README.md › Cuentas dedicadas", readmeSection("Cuentas dedicadas")],
+    ["CHANGELOG.md › Cuentas dedicadas", changelogDedicatedBlock()],
+    [DEDICATED_EXAMPLE, read(DEDICATED_EXAMPLE)],
+    ...DEDICATED_SOURCES.map((file): [string, string] => [file, read(file)]),
+  ];
+  for (const [where, text] of docs) {
+    assert.ok(text.length > 500, where);
+    assert.doesNotMatch(text, /colegio|escuela|familia|alumno|cuota|matr[ií]cula/i, where);
+    assert.doesNotMatch(text, /piloto|se habilitan|habilitan por cuenta|cuenta por cuenta/i, where);
+    // Ni la nota de datos sensibles de description, external_reference y metadata (salió el
+    // 2026-12-05): solo queda la de payer.
+    assert.doesNotMatch(text, /datos personales sensibles|no pongas datos personales/i, where);
+    assert.doesNotMatch(text, /PHILIDOR|30718257073|coinag|coelsa|\bpools?\b|interruptor/i, where);
+    const rest = text.replace(/su banco o billetera|bancos o billeteras/g, "");
+    assert.doesNotMatch(rest, /banco/i, where);
+  }
+  // API_NOT_ENABLED, una sola vez en la sección: entre sus errores (el bullet de «Crear»), con la
+  // oración de siempre.
+  const section = readmeSection("Cuentas dedicadas");
+  const errors =
+    section
+      .split("\n")
+      .find((line) => line.startsWith("- **Crear** necesita tu negocio configurado")) ?? "";
+  assert.ok(errors.includes(DEDICATED_NOT_ENABLED), errors);
+  assert.equal(section.split("API_NOT_ENABLED").length, 2, "API_NOT_ENABLED, una sola vez");
+  // El ejemplo avisa que crea un CVU de verdad.
+  assert.ok(read(DEDICATED_EXAMPLE).includes("ATENCIÓN: crea un CVU real"));
+  // El CUIT o CUIL de quien paga, en las fixtures, tiene el verificador cambiado a propósito.
+  assert.equal(taxIdIsValid(DEDICATED_TRANSFER_RECEIVED.payer.tax_id), false);
+});
+
+test("el CHANGELOG: las cuentas dedicadas en la 1.6.0, debajo de lo que ya estaba", () => {
+  const changelog = readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
+  const start = changelog.indexOf("\nCuentas dedicadas: ");
+  // En la entrada de la 1.6.0 (sin publicar o ya publicada), después de su primer bloque y antes
+  // de la 1.5.1.
+  const heading = changelog.indexOf("\n## 1.6.0");
+  assert.ok(heading > 0 && heading < start, "va en la entrada de la 1.6.0");
+  assert.ok(start > changelog.indexOf("\n\n", heading + 1) + 1, "debajo del primer bloque");
+  assert.ok(start < changelog.indexOf("\n## 1.5.1\n"), "antes de la 1.5.1");
+  const block = changelogDedicatedBlock();
+  for (const text of [
+    "`client.dedicatedAccounts.create(params?, options?)`",
+    "`client.dedicatedAccounts.retrieve(cvu)`",
+    "`client.dedicatedAccounts.close(cvu)`",
+    "`DedicatedAccount.create/retrieve/close(…)`",
+    "`account.close()`",
+    "`DedicatedAccountTransfer`",
+    "`DEDICATED_ACCOUNT_NOT_FOUND`",
+    "`ALIAS_UNAVAILABLE`",
+    "el catálogo queda en 70 códigos",
+    "los webhooks son el registro de lo que aceptamos y devolvemos",
+    '`code === "SANDBOX_NOT_SUPPORTED"`',
+    "examples/cuentas-dedicadas.mjs",
+    ...DEDICATED_EVENTS.map(([type]) => `\`${type}\``),
+    // De un solo uso: el parámetro en el orden del body, qué hace, la clave nueva del objeto y
+    // closed_by abierto.
+    "`alias`, `amount`, `single_use`, `description`, `external_reference` y `metadata`",
+    "Con `single_use: true` es de un solo uso: acepta una sola transferencia y con la primera " +
+      "que aceptamos la cerramos sola (`closed_by` en `single_use`)",
+    "14 claves",
+    "`single_use` (un boolean)",
+    "`closed_by` (`account`, `raya`, `single_use` o `null`)",
+    "`status`, `closed_by` y `return_reason` son strings abiertos",
+  ]) {
+    assert.ok(block.includes(text), text);
+  }
+  assert.doesNotMatch(block, /13 claves y sin `id`/);
+});
+
 test("el README y los ejemplos: sin CDNs de terceros, el SDK de servidor viejo ni competidores", () => {
   const files = readdirSync(path.join(ROOT, "examples")).map((name) => path.join("examples", name));
   for (const file of ["README.md", ...files]) {
@@ -672,6 +1120,46 @@ test("el README y los ejemplos: sin CDNs de terceros, el SDK de servidor viejo n
     assert.doesNotMatch(text, /RayaIdentityClient/, file);
     assert.doesNotMatch(text, COMPETITOR, file);
   }
+});
+
+test("la sección Monto abierto: después de Montos, en el índice, sin amount y con amount_received", () => {
+  assert.ok(
+    README.includes(
+      "\n- [Montos](#montos)\n- [Monto abierto](#monto-abierto)\n- [Idempotencia](#idempotencia)\n",
+    ),
+    "falta en el índice, entre Montos e Idempotencia",
+  );
+  const start = README.indexOf("\n## Monto abierto\n");
+  assert.ok(README.indexOf("\n## Montos\n") < start, "va después de «Montos»");
+  assert.ok(start < README.indexOf("\n## Idempotencia\n"), "va antes de «Idempotencia»");
+  const section = readmeSection("Monto abierto");
+  for (const text of [
+    "existen desde la 1.6.0",
+    "`amount: null`",
+    "`amount_received`",
+    "`number | null`",
+    "https://raya.cash/pago/",
+    "Cuenta solo la primera transferencia",
+    "Nunca mandes `amount: 0`",
+    '`code === "PARAMETER_INVALID"`',
+    '`code === "IDEMPOTENCY_KEY_REUSED"`',
+    "links de pago de monto abierto",
+    '`code === "PARAMETER_MISSING"`',
+  ]) {
+    assert.ok(section.includes(text), text);
+  }
+  // El ejemplo crea el pago sin amount y el del webhook decide con amount_received.
+  const blocks = [...section.matchAll(/```js\n([\s\S]*?)```/g)].map((match) => match[1] ?? "");
+  assert.equal(blocks.length, 2);
+  assert.match(blocks[0] ?? "", /client\.payments\.create\(\n\s+\{ description: "Donación"/);
+  assert.doesNotMatch(blocks[0] ?? "", /amount:/);
+  assert.match(blocks[1] ?? "", /payment\.amount_received/);
+  // El sandbox lo repite: simulateTransfer necesita el amount de un pago de monto abierto.
+  assert.ok(
+    readmeSection("Sandbox").includes(
+      "En un pago de [monto abierto](#monto-abierto), `amount` es obligatorio",
+    ),
+  );
 });
 
 test("el código y los scripts no nombran competidores (los comentarios llegan a dist/)", () => {

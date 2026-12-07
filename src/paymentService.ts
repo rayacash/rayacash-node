@@ -12,8 +12,12 @@ import type { PostRequestOptions, RequestOptions } from "./requestOptions.ts";
 import type { APIRequestor } from "./requestor.ts";
 
 export interface PaymentCreateParams {
-  /** Pesos, hasta 2 decimales, entre 0.01 y 99999999.99: `15000`, `"15000.50"` o un `Decimal`. */
-  amount: Amount;
+  /**
+   * Pesos, hasta 2 decimales, entre 0.01 y 99999999.99: `15000`, `"15000.50"` o un `Decimal`. Sin
+   * él (o en `null`), el pago es de monto abierto: quien paga transfiere el monto que quiera y ese
+   * es el monto del pago. `0` no es monto abierto: la API lo rechaza con `PARAMETER_INVALID`.
+   */
+  amount?: Amount | null;
   /** Qué se vendió (hasta 255 caracteres). */
   description?: string | null;
   /** Tu identificador, como el número de pedido. */
@@ -54,8 +58,13 @@ function createBody(params: unknown): Record<string, unknown> {
       `merchant tiene que ser un string con el id de un merchant (mch_…), no ${typeName(merchant)}.`,
     );
   }
+  // Sin amount (o en null), un pago de monto abierto: amount no viaja y el body puede quedar en {},
+  // que la API toma igual que {"amount": null}. El null se resuelve acá y no en canonicalAmount,
+  // que lo sigue rechazando: la comparten transferencias, payouts, facturas y Raya PSP, donde el
+  // monto es obligatorio. Un 0 viaja tal cual (no es monto abierto) y lo rechaza la API.
+  const amount = values.amount;
   return {
-    amount: canonicalAmount(values.amount),
+    amount: amount === undefined || amount === null ? undefined : canonicalAmount(amount),
     description: values.description,
     external_reference: values.external_reference,
     return_url: values.return_url,
@@ -94,6 +103,13 @@ export class PaymentService {
    * `payment.merchant`. Uno que no existe da `NotFoundError` con `code === "MERCHANT_NOT_FOUND"` (y
    * `error.param` en `merchant`); uno `inactive`, `ConflictError` con
    * `code === "MERCHANT_STATUS_CONFLICT"`.
+   *
+   * Sin `amount` (o con `amount: null`), el pago es de monto abierto: quien paga transfiere el
+   * monto que quiera, la primera transferencia lo deja `succeeded` (nunca falla por monto) y lo
+   * que llegó es su monto. Hasta entonces `payment.amount` es `null`; después, es igual a
+   * `amount_received`. Como cualquier monto lo paga, mirá `amount_received` antes de entregar.
+   * Para pedirlo, nunca mandes `amount: 0`: da `InvalidRequestError` con
+   * `code === "PARAMETER_INVALID"`.
    *
    * La `idempotencyKey` es opcional pero recomendada: guardala con el pedido y reusala si
    * reintentás. Si no la pasás, generamos una que protege los reintentos de esta llamada.

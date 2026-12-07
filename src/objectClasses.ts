@@ -4,6 +4,8 @@
 import "./balance.ts";
 import "./connectOrder.ts";
 import "./connectPayout.ts";
+import "./dedicatedAccount.ts";
+import "./dedicatedAccountTransfer.ts";
 import "./event.ts";
 import "./identityVerification.ts";
 import "./identityVerificationFiles.ts";

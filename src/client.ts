@@ -1,6 +1,7 @@
 import { BalanceService } from "./balanceService.ts";
 import { DEFAULT_API_BASE, DEFAULT_MAX_NETWORK_RETRIES, DEFAULT_TIMEOUT } from "./config.ts";
 import { ConnectService } from "./connectService.ts";
+import { DedicatedAccountService } from "./dedicatedAccountService.ts";
 import { warnDeprecated } from "./deprecated.ts";
 import { checkParams, encodeQuery, isPlainObject, typeName } from "./encoding.ts";
 import type { Event } from "./event.ts";
@@ -158,6 +159,9 @@ function splitArguments(
  * clientes: el CVU de cada pago que creás con `merchant` sale a nombre del descriptor del merchant
  * y la plata se acredita en tu cuenta.
  *
+ * Con `client.dedicatedAccounts` (y tu clave secreta) le das a cada cliente que te paga un CVU
+ * fijo: lo que llega a su CVU se suma a tu saldo como un cobro y te lo avisamos por webhook.
+ *
  * Para cobrar a nombre de una cuenta que conectó tu app, el cliente se arma con su access_token
  * (`new RayaClient(token.access_token)`): `client.connect.orders` y `client.users` usan ese token;
  * `client.oauth.token()` lo consigue y no necesita clave. `client.connect.payouts` sale de tu
@@ -181,6 +185,11 @@ export class RayaClient {
    * (`payments.merchants`).
    */
   readonly payments: PaymentService;
+  /**
+   * Cuentas dedicadas: `dedicatedAccounts`, un CVU fijo para cada cliente que te paga (con tu clave
+   * secreta y solo en tu cuenta real).
+   */
+  readonly dedicatedAccounts: DedicatedAccountService;
   /** Canjear el `code` de una cuenta que conectó tu app por su access_token. */
   readonly oauth: OAuthService;
   /** Los datos de la cuenta conectada (con su access_token). */
@@ -255,6 +264,7 @@ export class RayaClient {
     this.balance = new BalanceService(this.#requestor);
     this.transfers = new TransferService(this.#requestor);
     this.payments = new PaymentService(this.#requestor);
+    this.dedicatedAccounts = new DedicatedAccountService(this.#requestor);
     this.oauth = new OAuthService(this.#requestor);
     this.users = new UserService(this.#requestor);
     this.connect = new ConnectService(this.#requestor);

@@ -12,7 +12,8 @@ export interface PaymentSimulateTransferParams {
   /**
    * Lo que se simula recibir, en pesos, hasta 2 decimales: `1500`, `"1500.50"` o un `Decimal`. Sin
    * él, el monto exacto del pago. Menos que el pago lo deja `failed` (`failure_code` en
-   * `amount_mismatch`); igual o más, `succeeded`, con lo simulado en `amount_received`.
+   * `amount_mismatch`); igual o más, `succeeded`, con lo simulado en `amount_received`. En un pago
+   * de monto abierto es obligatorio (no tiene monto exacto) y cualquier monto lo deja `succeeded`.
    */
   amount?: Amount | null;
 }
@@ -29,7 +30,9 @@ function noIdempotencyKey(key: string, where: string): string {
   );
 }
 
-// Sin amount no va body, como en los reembolsos: la API simula el monto exacto del pago.
+// Sin amount no va body, como en los reembolsos: la API simula el monto exacto del pago. Un pago de
+// monto abierto no tiene monto exacto y la API responde PARAMETER_MISSING: desde acá no se sabe si
+// el pago es de monto abierto (solo viaja su id), así que no se valida antes de mandar.
 function simulateBody(params: unknown): Record<string, unknown> | null {
   if (isPlainObject(params)) {
     // Antes de checkParams, que diría que la idempotencyKey va en las opciones.
@@ -71,6 +74,10 @@ export class SandboxPaymentHelpersService {
    * `failed`, con `failure_code` en `amount_mismatch` y sin reembolso automático; igual o mayor,
    * `succeeded`, con lo simulado en `amount_received`. El saldo de prueba sube por lo recibido y
    * los webhooks salen como siempre, con `livemode: false`.
+   *
+   * En un pago de monto abierto (creado sin `amount`), `amount` es obligatorio: sin él da
+   * `InvalidRequestError` con `code === "PARAMETER_MISSING"` y `error.param` en `amount`. Con él,
+   * el pago queda `succeeded` (nunca `failed`), con `amount` y `amount_received` en lo simulado.
    *
    * Devuelve el `Payment` o, si `paymentId` es el `id` de una orden de Raya Connect de una app del
    * sandbox, su `ConnectOrder`. Si el pago ya no está `pending` (ya simulado, reembolsado o

@@ -1,4 +1,6 @@
 import type { ConnectOrder } from "./connectOrder.ts";
+import type { DedicatedAccount } from "./dedicatedAccount.ts";
+import type { DedicatedAccountTransfer } from "./dedicatedAccountTransfer.ts";
 import type { IdentityVerification } from "./identityVerification.ts";
 import type { Invoice } from "./invoice.ts";
 import type { Payment } from "./payment.ts";
@@ -24,6 +26,10 @@ export type EventType =
   | "payment.succeeded"
   | "payment.failed"
   | "payment.refunded"
+  | "dedicated_account.created"
+  | "dedicated_account.transfer_received"
+  | "dedicated_account.transfer_returned"
+  | "dedicated_account.closed"
   | "connect.order.created"
   | "connect.order.succeeded"
   | "connect.order.failed"
@@ -63,6 +69,8 @@ export type EventType =
  * `IdentityVerification`, siempre con `person` en `null`: pedí los datos de la persona con
  * `client.identity.verifications.retrieve(id)`. Los `invoice.*` (Facturador) traen la `Invoice`.
  * Los `psp.*` (Raya PSP) traen el `PspCustomer`, la `PspTransfer` o el `PspDocumentRequest`.
+ * Los `dedicated_account.*` (cuentas dedicadas) traen la `DedicatedAccount` (`created` y `closed`)
+ * o la `DedicatedAccountTransfer` (`transfer_received` y `transfer_returned`).
  * `webhook.test` (el botón «Enviar evento de prueba») trae `{ object: "test", … }`: respondé 2xx e
  * ignoralo.
  */
@@ -90,6 +98,8 @@ export declare namespace Event {
     object:
       | Transfer
       | Payment
+      | DedicatedAccount
+      | DedicatedAccountTransfer
       | ConnectOrder
       | IdentityVerification
       | Invoice
