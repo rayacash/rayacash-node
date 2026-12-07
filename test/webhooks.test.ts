@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
 
 import {
+  DedicatedAccount,
+  DedicatedAccountTransfer,
   Event,
   type EventType,
   IdentityVerification,
@@ -17,6 +20,16 @@ import {
 } from "../src/index.ts";
 import { timing } from "../src/retry.ts";
 import {
+  DEDICATED_ACCOUNT_ACTIVE,
+  DEDICATED_ACCOUNT_CLOSED,
+  DEDICATED_ACCOUNT_CVU,
+  DEDICATED_ACCOUNT_SINGLE_USE_CVU,
+  DEDICATED_ACCOUNT_SINGLE_USE_USED,
+  DEDICATED_TRANSFER_RECEIVED,
+  DEDICATED_TRANSFER_RECEIVED_ID,
+  DEDICATED_TRANSFER_RETURNED,
+  EVENT_DEDICATED_ACCOUNT_CLOSED_SINGLE_USE,
+  EVENT_DEDICATED_TRANSFER_RECEIVED,
   EVENT_INVOICE_ISSUED,
   EVENT_PAYMENT_SUCCEEDED,
   EVENT_PSP_TRANSFER_RECEIVED,
@@ -26,6 +39,8 @@ import {
   INVOICE_ISSUED,
   INVOICE_REJECTED,
   MERCHANT_ID,
+  PAYMENT_OPEN_PENDING,
+  PAYMENT_OPEN_SUCCEEDED,
   PAYMENT_WITH_MERCHANT,
   PSP_CUSTOMER_ACTIVE,
   PSP_CUSTOMER_BLOCKED,
@@ -410,6 +425,134 @@ test("constructEvent con un payment.* de un pago con merchant: payment.merchant 
   assert.ok(payment instanceof Payment);
   assert.equal(payment.merchant, MERCHANT_ID);
   assert.deepEqual(JSON.parse(JSON.stringify(constructed)), event);
+});
+
+test("constructEvent con los payment.* de un pago de monto abierto: amount en null, y después lo recibido", () => {
+  // payment.created sale sin transferencia (amount en null); payment.succeeded, con lo que llegó.
+  for (const [type, object, amount] of [
+    ["payment.created", PAYMENT_OPEN_PENDING, null],
+    ["payment.succeeded", PAYMENT_OPEN_SUCCEEDED, 2750.5],
+  ] as const) {
+    const event = {
+      id: "evt_2hT6vN9qK4xB7mR1cW5zL8pJ",
+      object: "event",
+      type,
+      api_version: "2026-10-23",
+      created_at: "2026-10-24T14:12:09Z",
+      livemode: true,
+      data: { object },
+    };
+    const body = Buffer.from(JSON.stringify(event));
+    const header = WebhookSignature.generateHeader(body, WEBHOOK_SECRET);
+    const constructed = Webhook.constructEvent(body, header, WEBHOOK_SECRET);
+    const payment = constructed.data.object;
+    assert.ok(payment instanceof Payment, type);
+    assert.equal(payment.amount, amount, type);
+    assert.equal(payment.amount_received, amount, type);
+    assert.deepEqual(JSON.parse(JSON.stringify(constructed)), event);
+  }
+});
+
+// --- Cuentas dedicadas ------------------------------------------------------------------------
+
+test("constructEvent con dedicated_account.transfer_received: una DedicatedAccountTransfer, como estaba", () => {
+  const body = Buffer.from(JSON.stringify(EVENT_DEDICATED_TRANSFER_RECEIVED));
+  const header = WebhookSignature.generateHeader(body, WEBHOOK_SECRET);
+  const event = Webhook.constructEvent(body, header, WEBHOOK_SECRET);
+  assert.equal(event.constructor, Event);
+  assert.equal(event.type, "dedicated_account.transfer_received");
+  assert.equal(event.livemode, true);
+  const transfer = event.data.object;
+  assert.ok(transfer instanceof DedicatedAccountTransfer);
+  // El id (dat_…) es la clave para deduplicar; dedicated_account, el CVU de la cuenta.
+  assert.equal(transfer.id, DEDICATED_TRANSFER_RECEIVED_ID);
+  assert.equal(transfer.dedicated_account, DEDICATED_ACCOUNT_CVU);
+  assert.equal(transfer.status, "received");
+  assert.equal(transfer.amount, 45000);
+  assert.equal(transfer.payer?.name, "Juan Ejemplo");
+  assert.equal(transfer.external_reference, "cliente-8812");
+  assert.deepEqual(transfer.metadata, { cliente_id: "8812" });
+  assert.equal(transfer.return_reason, null);
+  assert.deepEqual(JSON.parse(JSON.stringify(event)), EVENT_DEDICATED_TRANSFER_RECEIVED);
+});
+
+// Los 4 de las cuentas dedicadas (webhooks/events.py de la API, grupo «Cuentas dedicadas», justo
+// después de payment.refunded), con su objeto.
+const DEDICATED_ACCOUNT_EVENTS: Array<[EventType, Record<string, unknown>, typeof RayaObject]> = [
+  ["dedicated_account.created", DEDICATED_ACCOUNT_ACTIVE, DedicatedAccount],
+  ["dedicated_account.transfer_received", DEDICATED_TRANSFER_RECEIVED, DedicatedAccountTransfer],
+  ["dedicated_account.transfer_returned", DEDICATED_TRANSFER_RETURNED, DedicatedAccountTransfer],
+  ["dedicated_account.closed", DEDICATED_ACCOUNT_CLOSED, DedicatedAccount],
+];
+
+test("los 4 tipos de las cuentas dedicadas, justo después de payment.refunded en EventType", () => {
+  assert.equal(DEDICATED_ACCOUNT_EVENTS.length, 4);
+  // El orden de EventType es el de la API: los 4 van después de los de los pagos y antes de los
+  // de Raya Connect.
+  const source = readFileSync(new URL("../src/event.ts", import.meta.url), "utf8");
+  const begin = source.indexOf("export type EventType =");
+  const union = source.slice(begin, source.indexOf(";\n", begin));
+  const types = [...union.matchAll(/\| "([^"]+)"/g)].map((match) => match[1]);
+  assert.ok(types.length > 30, String(types.length));
+  const start = types.indexOf("payment.refunded") + 1;
+  assert.deepEqual(types.slice(start, start + 5), [
+    ...DEDICATED_ACCOUNT_EVENTS.map(([type]) => type),
+    "connect.order.created",
+  ]);
+});
+
+for (const [type, object, cls] of DEDICATED_ACCOUNT_EVENTS) {
+  test(`constructEvent con ${type}: data.object es ${cls.name}`, () => {
+    const body = JSON.stringify({ ...EVENT_DEDICATED_TRANSFER_RECEIVED, type, data: { object } });
+    const header = WebhookSignature.generateHeader(body, WEBHOOK_SECRET);
+    const event = Webhook.constructEvent(body, header, WEBHOOK_SECRET);
+    assert.equal(event.type, type);
+    assert.equal(event.data.object.constructor, cls);
+    assert.equal(event.data.object.object, object.object);
+    assert.deepEqual(JSON.parse(JSON.stringify(event.data.object)), object);
+  });
+}
+
+test("constructEvent con dedicated_account.transfer_returned: status y return_reason abiertos", () => {
+  // Un valor que el SDK no conoce pasa tal cual: status y return_reason son strings abiertos.
+  const object = { ...DEDICATED_TRANSFER_RETURNED, status: "reviewing", return_reason: "otro" };
+  const body = JSON.stringify({
+    ...EVENT_DEDICATED_TRANSFER_RECEIVED,
+    type: "dedicated_account.transfer_returned",
+    data: { object },
+  });
+  const header = WebhookSignature.generateHeader(body, WEBHOOK_SECRET);
+  const transfer = Webhook.constructEvent(body, header, WEBHOOK_SECRET).data.object;
+  assert.ok(transfer instanceof DedicatedAccountTransfer);
+  assert.equal(transfer.status, "reviewing");
+  assert.equal(transfer.return_reason, "otro");
+});
+
+test("constructEvent con dedicated_account.closed de una de un solo uso: closed_by en single_use", () => {
+  // La cerramos sola al aceptar su transferencia: este evento llega junto con el
+  // dedicated_account.transfer_received de esa transferencia, en cualquier orden.
+  const body = Buffer.from(JSON.stringify(EVENT_DEDICATED_ACCOUNT_CLOSED_SINGLE_USE));
+  const header = WebhookSignature.generateHeader(body, WEBHOOK_SECRET);
+  const event = Webhook.constructEvent(body, header, WEBHOOK_SECRET);
+  assert.equal(event.type, "dedicated_account.closed");
+  assert.equal(event.livemode, true);
+  const account = event.data.object;
+  assert.ok(account instanceof DedicatedAccount);
+  assert.equal(account.cvu, DEDICATED_ACCOUNT_SINGLE_USE_CVU);
+  assert.equal(account.single_use, true);
+  assert.equal(account.status, "closed");
+  assert.equal(account.closed_by, "single_use");
+  assert.equal(account.closed_at, event.created_at); // cuándo aceptamos su transferencia
+  assert.deepEqual(JSON.parse(JSON.stringify(event)), EVENT_DEDICATED_ACCOUNT_CLOSED_SINGLE_USE);
+  // closed_by es un string abierto: un valor que el SDK no conoce pasa tal cual.
+  const other = JSON.stringify({
+    ...EVENT_DEDICATED_ACCOUNT_CLOSED_SINGLE_USE,
+    data: { object: { ...DEDICATED_ACCOUNT_SINGLE_USE_USED, closed_by: "otro_motivo" } },
+  });
+  const otherHeader = WebhookSignature.generateHeader(other, WEBHOOK_SECRET);
+  const closed = Webhook.constructEvent(other, otherHeader, WEBHOOK_SECRET).data.object;
+  assert.ok(closed instanceof DedicatedAccount);
+  assert.equal(closed.closed_by, "otro_motivo");
 });
 
 // --- Raya PSP ---------------------------------------------------------------------------------

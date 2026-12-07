@@ -111,6 +111,34 @@ export const PAYMENT_REFUNDED = {
   refunded_at: "2026-10-24T15:30:00Z",
 };
 
+// Un pago de monto abierto (creado sin amount): las mismas 19 claves, en el mismo orden, con amount
+// en null mientras no llega la transferencia y checkout_url en /pago/<id>, la página sin monto.
+export const OPEN_PAYMENT_ID = "8f3b2c71-5d4e-4a96-b0c8-2e7f1a9d6c53";
+export const PAYMENT_OPEN_PENDING = {
+  ...PAYMENT_PENDING,
+  id: OPEN_PAYMENT_ID,
+  amount: null,
+  description: "Donación",
+  external_reference: "donacion-731",
+  checkout_url: `https://raya.cash/pago/${OPEN_PAYMENT_ID}`,
+  return_url: null,
+  metadata: {},
+};
+
+// Pagado: la primera transferencia es su monto, así que amount es igual a amount_received.
+export const PAYMENT_OPEN_SUCCEEDED = {
+  ...PAYMENT_OPEN_PENDING,
+  status: "succeeded",
+  amount: 2750.5,
+  amount_received: 2750.5,
+  payer: {
+    name: "María Ejemplo",
+    tax_id: "27123456781",
+    account: "0000123300602983525937",
+  },
+  paid_at: "2026-10-24T14:12:09Z",
+};
+
 // Un pago de antes de que la API sumara merchant (el replay de una Idempotency-Key vieja o un
 // webhook reenviado, cuyo body se guardó una vez): sin la clave. El SDK no la exige.
 const { merchant: _merchant, ...paymentBeforeMerchant } = PAYMENT_SUCCEEDED;
@@ -529,6 +557,22 @@ export const SANDBOX_PAYMENT_FAILED = {
   amount_received: 1000,
   payer: SANDBOX_PAYER,
   failure_code: "amount_mismatch",
+};
+
+// Un pago de prueba de monto abierto: checkout_url sigue en /sandbox/pay/<id> (el sandbox gana).
+// Se simula con un amount, que queda como amount y amount_received.
+export const SANDBOX_PAYMENT_OPEN_PENDING = {
+  ...SANDBOX_PAYMENT_PENDING,
+  amount: null,
+  description: "Donación",
+};
+export const SANDBOX_PAYMENT_OPEN_SUCCEEDED = {
+  ...SANDBOX_PAYMENT_OPEN_PENDING,
+  status: "succeeded",
+  amount: 1500.5,
+  amount_received: 1500.5,
+  payer: SANDBOX_PAYER,
+  paid_at: "2026-11-11T14:05:12Z",
 };
 
 export const SANDBOX_ORDER_SUCCEEDED = {
@@ -1044,4 +1088,154 @@ export const SANDBOX_MERCHANT = {
 export const SANDBOX_PAYMENT_WITH_MERCHANT = {
   ...SANDBOX_PAYMENT_PENDING,
   merchant: SANDBOX_MERCHANT_ID,
+};
+
+// Cuentas dedicadas (los datos de ejemplo de raya.cash/api/dedicated-accounts, sintéticos): la
+// cuenta de un cliente que acepta solo 45000, con el CVU de demoCvu("api-reference-cuenta-
+// dedicada") de raya-web, que no puede existir, y un alias con guion bajo (tampoco), y las
+// transferencias de Juan Ejemplo: una recibida y una devuelta por otro monto. Su CUIL tiene el
+// verificador cambiado a propósito.
+export const DEDICATED_ACCOUNT_CVU = "0000123360268641645335";
+// demoCvu("sdk-cuenta-dedicada-cualquier-monto"): otra cuenta, sin amount.
+export const DEDICATED_ACCOUNT_OTHER_CVU = "0000123391193620107420";
+export const DEDICATED_TRANSFER_RECEIVED_ID = "dat_7Qm2Xv9Kp4Rt8Wz1Lc6Nb3Hd";
+export const DEDICATED_TRANSFER_RETURNED_ID = "dat_2Fj8Tn5Yq1Ws7Kd4Mx9Pb6Rg";
+
+// Recién creada: 201, active. No tiene id: la identifica su cvu.
+export const DEDICATED_ACCOUNT_ACTIVE = {
+  cvu: "0000123360268641645335",
+  object: "dedicated_account",
+  alias: "cliente_ejemplo_8812",
+  holder_name: "COMERCIO EJEMPLO",
+  status: "active",
+  amount: 45000,
+  single_use: false,
+  currency: "ARS",
+  description: "Cuenta del cliente 8812",
+  external_reference: "cliente-8812",
+  metadata: { cliente_id: "8812" },
+  created_at: "2026-10-24T13:05:12Z",
+  closed_at: null,
+  closed_by: null,
+};
+
+// Cerrada por vos: las transferencias que lleguen las devolvemos (account_closed).
+export const DEDICATED_ACCOUNT_CLOSED = {
+  ...DEDICATED_ACCOUNT_ACTIVE,
+  status: "closed",
+  closed_at: "2026-10-24T18:40:00Z",
+  closed_by: "account",
+};
+
+// Cerrada por Raya.
+export const DEDICATED_ACCOUNT_CLOSED_BY_RAYA = { ...DEDICATED_ACCOUNT_CLOSED, closed_by: "raya" };
+
+// Otra cuenta, sin amount (acepta cualquier monto), sin alias (no pudimos registrar uno) y sin
+// textos: description y external_reference en null y metadata en {}.
+export const DEDICATED_ACCOUNT_ANY_AMOUNT = {
+  ...DEDICATED_ACCOUNT_ACTIVE,
+  cvu: DEDICATED_ACCOUNT_OTHER_CVU,
+  alias: null,
+  amount: null,
+  description: null,
+  external_reference: null,
+  metadata: {},
+  created_at: "2026-10-24T13:30:00Z",
+};
+
+// De un solo uso (single_use en true), ya usada: con la primera transferencia que aceptamos la
+// cerramos sola, con closed_by en single_use y closed_at en cuándo la aceptamos. El CVU es el de
+// demoCvu("api-reference-cuenta-dedicada-2") de raya-web, que tampoco puede existir.
+export const DEDICATED_ACCOUNT_SINGLE_USE_CVU = "0000123340523348525682";
+export const DEDICATED_ACCOUNT_SINGLE_USE_USED = {
+  cvu: "0000123340523348525682",
+  object: "dedicated_account",
+  alias: "cliente_ejemplo_9031",
+  holder_name: "COMERCIO EJEMPLO",
+  status: "closed",
+  amount: 45000,
+  single_use: true,
+  currency: "ARS",
+  description: "Pago único del cliente 9031",
+  external_reference: "cliente-9031",
+  metadata: { cliente_id: "9031" },
+  created_at: "2026-10-24T13:10:44Z",
+  closed_at: "2026-10-24T16:45:09Z",
+  closed_by: "single_use",
+};
+
+// La misma, recién creada y todavía sin usar: active, con single_use en true.
+export const DEDICATED_ACCOUNT_SINGLE_USE_ACTIVE = {
+  ...DEDICATED_ACCOUNT_SINGLE_USE_USED,
+  status: "active",
+  closed_at: null,
+  closed_by: null,
+};
+
+// La aceptamos (dedicated_account.transfer_received): se sumó a tu saldo como un cobro.
+export const DEDICATED_TRANSFER_RECEIVED = {
+  id: "dat_7Qm2Xv9Kp4Rt8Wz1Lc6Nb3Hd",
+  object: "dedicated_account.transfer",
+  dedicated_account: "0000123360268641645335",
+  status: "received",
+  amount: 45000,
+  currency: "ARS",
+  payer: { name: "Juan Ejemplo", tax_id: "20123456785", account: "0000123319112992888845" },
+  reference: "K3P8Q1T6W9Z2B5D7F4H0JM",
+  external_reference: "cliente-8812",
+  metadata: { cliente_id: "8812" },
+  return_reason: null,
+  created_at: "2026-10-24T14:20:31Z",
+  returned_at: null,
+};
+
+// Por otro monto que el de la cuenta: la devolvimos (dedicated_account.transfer_returned).
+export const DEDICATED_TRANSFER_RETURNED = {
+  id: "dat_2Fj8Tn5Yq1Ws7Kd4Mx9Pb6Rg",
+  object: "dedicated_account.transfer",
+  dedicated_account: "0000123360268641645335",
+  status: "returned",
+  amount: 40000,
+  currency: "ARS",
+  payer: { name: "Juan Ejemplo", tax_id: "20123456785", account: "0000123319112992888845" },
+  reference: "M6R1V8X3Z5C2E9G4J7L0NP",
+  external_reference: "cliente-8812",
+  metadata: { cliente_id: "8812" },
+  return_reason: "amount_mismatch",
+  created_at: "2026-10-24T15:02:47Z",
+  returned_at: "2026-10-24T15:04:12Z",
+};
+
+// Los eventos traen el objeto como estaba en ese momento, con livemode en true: las cuentas
+// dedicadas no están en el sandbox.
+export const EVENT_DEDICATED_ACCOUNT_CREATED = {
+  id: "evt_4Xv7Qm2Kp9Rt1Wz8Lc3Nb6Hd",
+  object: "event",
+  type: "dedicated_account.created",
+  api_version: "2026-10-23",
+  created_at: "2026-10-24T13:05:12Z",
+  livemode: true,
+  data: { object: DEDICATED_ACCOUNT_ACTIVE },
+};
+
+export const EVENT_DEDICATED_TRANSFER_RECEIVED = {
+  id: "evt_9Hd2Nb5Lc8Wz1Rt4Kp7Qm3Xv",
+  object: "event",
+  type: "dedicated_account.transfer_received",
+  api_version: "2026-10-23",
+  created_at: "2026-10-24T14:20:31Z",
+  livemode: true,
+  data: { object: DEDICATED_TRANSFER_RECEIVED },
+};
+
+// Una de un solo uso que cerramos sola al aceptar su transferencia: este dedicated_account.closed
+// llega junto con el dedicated_account.transfer_received de esa transferencia, en cualquier orden.
+export const EVENT_DEDICATED_ACCOUNT_CLOSED_SINGLE_USE = {
+  id: "evt_5Kd8Ws1Yq4Tn7Fj2Mx6Pb9Rg",
+  object: "event",
+  type: "dedicated_account.closed",
+  api_version: "2026-10-23",
+  created_at: "2026-10-24T16:45:09Z",
+  livemode: true,
+  data: { object: DEDICATED_ACCOUNT_SINGLE_USE_USED },
 };

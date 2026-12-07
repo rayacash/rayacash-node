@@ -5,6 +5,8 @@ import util from "node:util";
 import {
   ConnectOrder,
   ConnectPayout,
+  DedicatedAccount,
+  DedicatedAccountTransfer,
   Event,
   IdentityVerification,
   IdentityVerificationFiles,
@@ -25,6 +27,20 @@ import {
 import { convertValue } from "../src/rayaObject.ts";
 import {
   ACCESS_TOKEN,
+  DEDICATED_ACCOUNT_ACTIVE,
+  DEDICATED_ACCOUNT_ANY_AMOUNT,
+  DEDICATED_ACCOUNT_CLOSED,
+  DEDICATED_ACCOUNT_CLOSED_BY_RAYA,
+  DEDICATED_ACCOUNT_CVU,
+  DEDICATED_ACCOUNT_SINGLE_USE_ACTIVE,
+  DEDICATED_ACCOUNT_SINGLE_USE_CVU,
+  DEDICATED_ACCOUNT_SINGLE_USE_USED,
+  DEDICATED_TRANSFER_RECEIVED,
+  DEDICATED_TRANSFER_RECEIVED_ID,
+  DEDICATED_TRANSFER_RETURNED,
+  EVENT_DEDICATED_ACCOUNT_CLOSED_SINGLE_USE,
+  EVENT_DEDICATED_ACCOUNT_CREATED,
+  EVENT_DEDICATED_TRANSFER_RECEIVED,
   EVENT_INVOICE_ISSUED,
   EVENT_ORDER_SUCCEEDED,
   EVENT_PAYMENT_SUCCEEDED,
@@ -50,6 +66,8 @@ import {
   MERCHANT_UPDATED,
   OAUTH_TOKEN,
   ORDER_SUCCEEDED,
+  PAYMENT_OPEN_PENDING,
+  PAYMENT_OPEN_SUCCEEDED,
   PAYMENT_PENDING,
   PAYMENT_SUCCEEDED,
   PAYMENT_SUCCEEDED_WITHOUT_MERCHANT,
@@ -903,10 +921,13 @@ test("Merchant.constructFrom arma un merchant sin respuesta HTTP", () => {
 });
 
 test("un pago trae merchant justo después de payer: las 19 claves en el orden de la API", () => {
+  // Un pago de monto abierto no suma claves: amount va en su lugar, en null hasta que se paga.
   for (const fixture of [
     PAYMENT_PENDING,
     PAYMENT_SUCCEEDED,
     PAYMENT_WITH_MERCHANT,
+    PAYMENT_OPEN_PENDING,
+    PAYMENT_OPEN_SUCCEEDED,
     SANDBOX_PAYMENT_SUCCEEDED,
     SANDBOX_PAYMENT_WITH_MERCHANT,
   ]) {
@@ -919,6 +940,9 @@ test("un pago trae merchant justo después de payer: las 19 claves en el orden d
   // Un id (un string), no un objeto: no se hidrata.
   assert.equal(convert(PAYMENT_WITH_MERCHANT).merchant, MERCHANT_ID);
   assert.equal(convert(PAYMENT_PENDING).merchant, null);
+  // amount queda como vino: null en un pago de monto abierto pendiente, un number después.
+  assert.equal(convert(PAYMENT_OPEN_PENDING).amount, null);
+  assert.equal(typeof convert(PAYMENT_OPEN_SUCCEEDED).amount, "number");
 });
 
 test("un pago de antes de que existiera merchant se arma igual, sin la clave", () => {
@@ -945,6 +969,228 @@ test("user.merchant (el negocio de la cuenta conectada, sin object) no es un Mer
   assert.equal(Object.getPrototypeOf(user.merchant), Object.prototype);
   assert.equal(user.merchant instanceof Merchant, false);
   assert.deepEqual(user.toJSON(), USER);
+});
+
+// --- Cuentas dedicadas ------------------------------------------------------------------------
+
+// Las 14 claves de una cuenta dedicada, en el orden de la API: sin id (la identifica su cvu), y
+// single_use justo después de amount.
+const DEDICATED_ACCOUNT_KEYS = [
+  "cvu",
+  "object",
+  "alias",
+  "holder_name",
+  "status",
+  "amount",
+  "single_use",
+  "currency",
+  "description",
+  "external_reference",
+  "metadata",
+  "created_at",
+  "closed_at",
+  "closed_by",
+];
+
+// Las 13 claves de una transferencia a una cuenta dedicada, en el orden de la API.
+const DEDICATED_TRANSFER_KEYS = [
+  "id",
+  "object",
+  "dedicated_account",
+  "status",
+  "amount",
+  "currency",
+  "payer",
+  "reference",
+  "external_reference",
+  "metadata",
+  "return_reason",
+  "created_at",
+  "returned_at",
+];
+
+test("una cuenta dedicada es su clase, con acceso por propiedad", () => {
+  const account = convert(DEDICATED_ACCOUNT_ACTIVE);
+  assert.equal(account.constructor, DedicatedAccount);
+  assert.equal(DedicatedAccount.OBJECT_NAME, "dedicated_account");
+  assert.equal(account instanceof RayaObject, true); // sin assert.ok: el instanceof achicaría el any
+  assert.equal(account.cvu, DEDICATED_ACCOUNT_CVU);
+  assert.equal(account.id, undefined);
+  assert.equal(account.alias, "cliente_ejemplo_8812");
+  assert.equal(account.status, "active");
+  assert.equal(account.amount, 45000);
+  assert.equal(account.single_use, false);
+  assert.equal(account.closed_by, null);
+  const closed = convert(DEDICATED_ACCOUNT_CLOSED);
+  assert.deepEqual([closed.status, closed.closed_by], ["closed", "account"]);
+  const byRaya = convert(DEDICATED_ACCOUNT_CLOSED_BY_RAYA);
+  assert.deepEqual([byRaya.status, byRaya.closed_by], ["closed", "raya"]);
+  const any = convert(DEDICATED_ACCOUNT_ANY_AMOUNT);
+  assert.deepEqual([any.amount, any.alias, any.single_use], [null, null, false]);
+});
+
+test("una cuenta dedicada de un solo uso: single_use en true y, ya usada, closed_by en single_use", () => {
+  // Recién creada sigue active, con closed_at y closed_by en null.
+  const fresh = convert(DEDICATED_ACCOUNT_SINGLE_USE_ACTIVE);
+  assert.equal(fresh.constructor, DedicatedAccount);
+  assert.deepEqual(
+    [fresh.cvu, fresh.single_use, fresh.status, fresh.closed_at, fresh.closed_by],
+    [DEDICATED_ACCOUNT_SINGLE_USE_CVU, true, "active", null, null],
+  );
+  // Con la primera transferencia que aceptamos la cerramos sola: closed_at es cuándo la aceptamos.
+  const used = convert(DEDICATED_ACCOUNT_SINGLE_USE_USED);
+  assert.equal(used.constructor, DedicatedAccount);
+  assert.deepEqual(
+    [used.single_use, used.status, used.closed_at, used.closed_by],
+    [true, "closed", "2026-10-24T16:45:09Z", "single_use"],
+  );
+  assert.deepEqual(
+    [used.amount, used.alias, used.external_reference, used.metadata],
+    [45000, "cliente_ejemplo_9031", "cliente-9031", { cliente_id: "9031" }],
+  );
+  // single_use es un boolean, nunca null: el false de una común viaja tal cual al JSON.
+  assert.equal(JSON.parse(JSON.stringify(convert(DEDICATED_ACCOUNT_ACTIVE))).single_use, false);
+});
+
+test("closed_by es un string abierto: un valor que el SDK no conoce pasa tal cual", () => {
+  const account = convert({ ...DEDICATED_ACCOUNT_CLOSED, closed_by: "otro_motivo" });
+  assert.equal(account.constructor, DedicatedAccount);
+  assert.equal(account.closed_by, "otro_motivo");
+  assert.deepEqual(Object.keys(account), DEDICATED_ACCOUNT_KEYS);
+});
+
+test("una cuenta dedicada queda como el JSON crudo y en su orden (14 claves, sin id)", () => {
+  assert.equal(DEDICATED_ACCOUNT_KEYS.length, 14);
+  for (const fixture of [
+    DEDICATED_ACCOUNT_ACTIVE,
+    DEDICATED_ACCOUNT_CLOSED,
+    DEDICATED_ACCOUNT_CLOSED_BY_RAYA,
+    DEDICATED_ACCOUNT_ANY_AMOUNT,
+    DEDICATED_ACCOUNT_SINGLE_USE_ACTIVE,
+    DEDICATED_ACCOUNT_SINGLE_USE_USED,
+  ]) {
+    assert.deepEqual(Object.keys(fixture), DEDICATED_ACCOUNT_KEYS);
+    const account = convert(fixture);
+    assert.deepEqual(JSON.parse(JSON.stringify(account)), fixture);
+    assert.deepEqual(account.toJSON(), fixture);
+    assert.deepEqual({ ...account, metadata: { ...account.metadata } }, fixture);
+    assert.deepEqual(Object.keys(account), DEDICATED_ACCOUNT_KEYS);
+  }
+});
+
+test("las claves de la metadata de una cuenta dedicada son tuyas: nunca se convierten", () => {
+  const metadata = { object: "payment", cliente_id: "8812" };
+  for (const fixture of [DEDICATED_ACCOUNT_ACTIVE, DEDICATED_TRANSFER_RECEIVED]) {
+    const obj = convert({ ...fixture, metadata });
+    assert.equal(Object.getPrototypeOf(obj.metadata), Object.prototype);
+    assert.equal(obj.metadata instanceof Payment, false);
+    assert.deepEqual(obj.metadata, metadata);
+  }
+});
+
+test("una cuenta dedicada conserva los campos desconocidos, y close no es un campo", () => {
+  const account = convert({
+    ...DEDICATED_ACCOUNT_ACTIVE,
+    campo_nuevo: "x",
+    otro: [{ object: "algo_nuevo", x: 2 }],
+  });
+  assert.equal(account.constructor, DedicatedAccount);
+  assert.equal(account.campo_nuevo, "x");
+  assert.equal(account.otro[0].constructor, RayaObject);
+  assert.equal(account.otro[0].x, 2);
+  // close es de la clase: ni el JSON ni el spread lo traen.
+  assert.equal(typeof account.close, "function");
+  assert.equal(Object.hasOwn(account, "close"), false);
+  assert.deepEqual(Object.keys(account), [...DEDICATED_ACCOUNT_KEYS, "campo_nuevo", "otro"]);
+});
+
+test("console.log de una cuenta dedicada muestra la clase y los campos, no el cliente ni la respuesta", () => {
+  const shown = util.inspect(convert(DEDICATED_ACCOUNT_ACTIVE));
+  assert.ok(shown.startsWith("DedicatedAccount {"));
+  assert.match(shown, /cvu: '0000123360268641645335'/);
+  assert.doesNotMatch(shown, /lastResponse|requestor/);
+});
+
+test("una transferencia a una cuenta dedicada es su clase (el object lleva un punto), con payer plano", () => {
+  for (const fixture of [DEDICATED_TRANSFER_RECEIVED, DEDICATED_TRANSFER_RETURNED]) {
+    assert.deepEqual(Object.keys(fixture), DEDICATED_TRANSFER_KEYS);
+    const transfer = convert(fixture);
+    assert.equal(transfer.constructor, DedicatedAccountTransfer);
+    assert.equal(DedicatedAccountTransfer.OBJECT_NAME, "dedicated_account.transfer");
+    assert.equal(transfer.dedicated_account, DEDICATED_ACCOUNT_CVU);
+    assert.equal(Object.getPrototypeOf(transfer.payer), Object.prototype);
+    assert.deepEqual(Object.keys(transfer.payer), ["name", "tax_id", "account"]);
+    assert.equal(Object.getPrototypeOf(transfer.metadata), Object.prototype);
+    assert.deepEqual(transfer.toJSON(), fixture);
+    assert.deepEqual(Object.keys(transfer), DEDICATED_TRANSFER_KEYS);
+    assert.ok(util.inspect(transfer).startsWith("DedicatedAccountTransfer {"));
+  }
+  const received = convert(DEDICATED_TRANSFER_RECEIVED);
+  assert.deepEqual(
+    [received.id, received.status, received.return_reason, received.returned_at],
+    [DEDICATED_TRANSFER_RECEIVED_ID, "received", null, null],
+  );
+  const returned = convert(DEDICATED_TRANSFER_RETURNED);
+  assert.deepEqual(
+    [returned.status, returned.amount, returned.return_reason, returned.returned_at],
+    ["returned", 40000, "amount_mismatch", "2026-10-24T15:04:12Z"],
+  );
+});
+
+test("una transferencia sin importe legible ni datos de quien paga: amount y payer en null", () => {
+  // amount_not_supported: un importe que no pudimos leer llega en null, y payer puede faltar.
+  const fixture = {
+    ...DEDICATED_TRANSFER_RETURNED,
+    amount: null,
+    payer: null,
+    reference: null,
+    return_reason: "amount_not_supported",
+  };
+  const transfer = convert(fixture);
+  assert.equal(transfer.constructor, DedicatedAccountTransfer);
+  assert.deepEqual([transfer.amount, transfer.payer, transfer.reference], [null, null, null]);
+  assert.deepEqual(transfer.toJSON(), fixture);
+  // Cada dato de quien paga también puede venir en null.
+  const partial = convert({
+    ...DEDICATED_TRANSFER_RECEIVED,
+    payer: { name: null, tax_id: null, account: "x" },
+  });
+  assert.deepEqual(partial.payer, { name: null, tax_id: null, account: "x" });
+});
+
+test("un evento dedicated_account.* hidrata su objeto: DedicatedAccount o DedicatedAccountTransfer", () => {
+  for (const [fixture, cls] of [
+    [EVENT_DEDICATED_ACCOUNT_CREATED, DedicatedAccount],
+    [EVENT_DEDICATED_TRANSFER_RECEIVED, DedicatedAccountTransfer],
+    [EVENT_DEDICATED_ACCOUNT_CLOSED_SINGLE_USE, DedicatedAccount],
+  ] as const) {
+    const event = Event.constructFrom(fixture);
+    assert.equal(event.constructor, Event);
+    assert.equal(event.type, fixture.type);
+    assert.equal(event.livemode, true);
+    assert.equal(event.data.object.constructor, cls);
+    assert.deepEqual(JSON.parse(JSON.stringify(event)), fixture);
+  }
+});
+
+test("DedicatedAccount.constructFrom y DedicatedAccountTransfer.constructFrom arman el objeto sin respuesta HTTP", () => {
+  const account = DedicatedAccount.constructFrom({
+    object: "dedicated_account",
+    cvu: DEDICATED_ACCOUNT_CVU,
+    status: "active",
+  });
+  assert.equal(account.constructor, DedicatedAccount);
+  assert.equal(account.status, "active");
+  assert.equal(account.lastResponse, null);
+  // Sin object, constructFrom igual arma la clase que lo llama.
+  assert.equal(
+    DedicatedAccount.constructFrom({ cvu: DEDICATED_ACCOUNT_CVU }).constructor,
+    DedicatedAccount,
+  );
+  const transfer = DedicatedAccountTransfer.constructFrom(DEDICATED_TRANSFER_RECEIVED);
+  assert.equal(transfer.constructor, DedicatedAccountTransfer);
+  assert.equal(transfer.payer?.name, "Juan Ejemplo");
+  assert.equal(transfer.lastResponse, null);
 });
 
 // --- Sandbox ----------------------------------------------------------------------------------

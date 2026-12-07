@@ -21,8 +21,10 @@ function paymentIdOf(payment: Payment): string {
 /**
  * Un cobro único por transferencia bancaria, con un CVU y un alias exclusivos.
  *
- * Entregá el pedido solo cuando `status` es `succeeded`. Mientras está `pending`, el CVU y el
- * alias son exclusivos de este pago; cuando deja de estarlo, dejá de mostrarlos.
+ * Entregá el pedido solo cuando `status` es `succeeded`. En un pago de monto abierto (creado sin
+ * `amount`), cualquier transferencia lo deja `succeeded`: antes de entregar, mirá también
+ * `amount_received`. Mientras está `pending`, el CVU y el alias son exclusivos de este pago; cuando
+ * deja de estarlo, dejá de mostrarlos.
  */
 export class Payment extends RayaObject {
   static override readonly OBJECT_NAME = "payment";
@@ -32,8 +34,12 @@ export class Payment extends RayaObject {
   declare object: "payment";
   /** `pending`, `succeeded`, `failed`, `expired` o `refunded` (pueden sumarse valores). */
   declare status: PaymentStatus;
-  /** Cuánto tiene que transferir quien paga, en pesos. */
-  declare amount: number;
+  /**
+   * Cuánto tiene que transferir quien paga, en pesos. `null` en un pago de monto abierto (creado
+   * sin `amount`, con la API o con un link de pago de monto abierto) mientras no llega la
+   * transferencia (`pending` o `expired`); cuando llega, es lo recibido, igual a `amount_received`.
+   */
+  declare amount: number | null;
   /** Cuánto recibimos (`null` hasta que llega una transferencia). */
   declare amount_received: number | null;
   /** Siempre `"ARS"`. */
@@ -51,7 +57,10 @@ export class Payment extends RayaObject {
    * antes de que la API lo sumara (el replay de una Idempotency-Key o un webhook reenviado).
    */
   declare merchant?: string | null;
-  /** `amount_mismatch` si transfirieron de menos; `null` si no falló. */
+  /**
+   * `amount_mismatch` si transfirieron de menos (nunca en un pago de monto abierto); `null` si no
+   * falló.
+   */
   declare failure_code: "amount_mismatch" | null;
   /** Tus pares clave-valor (un objeto común). `{}` si no mandaste ninguno. */
   declare metadata: Record<string, string>;
@@ -72,7 +81,10 @@ export class Payment extends RayaObject {
 
   // --- Estilo global (Payment.create/retrieve/refund); ver PaymentService para el detalle. ---
 
-  /** Crea un pago con un CVU exclusivo. Usá un timeout de al menos 60 s (es el default). */
+  /**
+   * Crea un pago con un CVU exclusivo (sin `amount`, de monto abierto). Usá un timeout de al menos
+   * 60 s (es el default).
+   */
   static async create(params: PaymentCreateParams, options?: PostRequestOptions): Promise<Payment> {
     return new PaymentService(defaultRequestor()).create(params, options);
   }

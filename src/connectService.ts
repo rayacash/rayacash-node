@@ -68,7 +68,7 @@ export interface ConnectOrderCreateParams {
   notification_url?: string | null;
   /**
    * Cuántos segundos se puede pagar, de 300 (5 minutos) a 864000 (10 días). Por defecto, el
-   * plazo del comercio conectado (24 horas salvo que lo haya cambiado). Cada pago `pending`
+   * plazo del comercio conectado (60 minutos salvo que lo haya cambiado). Cada pago `pending`
    * ocupa un CVU del comercio: no lo alargues más de lo necesario.
    */
   expires_in?: number | null;
@@ -301,8 +301,10 @@ export class ConnectPayoutService {
    * entero, incluida la comisión.
    *
    * Sale solo de tu saldo disponible: los cobros de tus pagos se suman cuando se liquidan. Si tu
-   * negocio todavía no tiene una cuenta propia para enviar, da `PermissionDeniedError` con
-   * `code === "PAYOUT_ORIGIN_UNAVAILABLE"`.
+   * cuenta todavía no tiene los payouts activados (los pedís desde Negocios › Connect ›
+   * Transferencias), da `PermissionDeniedError` con `code === "PAYOUTS_NOT_ACTIVATED"` y no se
+   * descuenta nada. Si tu negocio todavía no tiene una cuenta propia para enviar, da
+   * `PermissionDeniedError` con `code === "PAYOUT_ORIGIN_UNAVAILABLE"`.
    *
    * La `idempotencyKey` es obligatoria: un UUID v4 que guardás con el payout **antes** de llamar y
    * reusás en cada reintento. Así nunca se envía dos veces. Para volver a intentar un payout que

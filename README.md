@@ -1,6 +1,6 @@
 # rayacash
 
-El SDK oficial de Node.js para la [API de Raya Cash](https://raya.cash/api). Te deja cobrar por transferencia con un CVU exclusivo por pago (también en nombre de las empresas que son tus clientes), mandar plata a cualquier CBU, CVU o alias, consultar tu saldo, conciliar tus depósitos, verificar los webhooks, cobrar a nombre de las cuentas que conecten tu app, con tu comisión, confirmar la identidad de tus clientes con su DNI y una prueba de vida, darles un CVU a su nombre con Raya PSP y emitirles facturas electrónicas de ARCA con el Facturador; todo con reintentos seguros e idempotencia incluidos.
+El SDK oficial de Node.js para la [API de Raya Cash](https://raya.cash/api). Te deja cobrar por transferencia con un CVU exclusivo por pago (también en nombre de las empresas que son tus clientes) o con un CVU fijo para cada cliente que te paga, mandar plata a cualquier CBU, CVU o alias, consultar tu saldo, conciliar tus depósitos, verificar los webhooks, cobrar a nombre de las cuentas que conecten tu app, con tu comisión, confirmar la identidad de tus clientes con su DNI y una prueba de vida, darles un CVU a su nombre con Raya PSP y emitirles facturas electrónicas de ARCA con el Facturador; todo con reintentos seguros e idempotencia incluidos.
 
 ```js
 import { RayaClient } from "rayacash";
@@ -11,7 +11,7 @@ const payment = await client.payments.create({ amount: 15000, description: "Pedi
 console.log(payment.bank_transfer.cvu, payment.checkout_url);
 ```
 
-Versión 1.5.1. Requiere Node.js 22 o más nuevo. Los cambios de cada versión están en [CHANGELOG.md](CHANGELOG.md).
+Versión 1.6.0. Requiere Node.js 22 o más nuevo. Los cambios de cada versión están en [CHANGELOG.md](CHANGELOG.md).
 
 ## Contenido
 
@@ -21,10 +21,12 @@ Versión 1.5.1. Requiere Node.js 22 o más nuevo. Los cambios de cada versión e
 - [Estilo global](#estilo-global)
 - [ESM, CommonJS y TypeScript](#esm-commonjs-y-typescript)
 - [Montos](#montos)
+- [Monto abierto](#monto-abierto)
 - [Idempotencia](#idempotencia)
 - [Reintentos y timeouts](#reintentos-y-timeouts)
 - [Paginación](#paginación)
 - [Merchants](#merchants)
+- [Cuentas dedicadas](#cuentas-dedicadas)
 - [Identidad](#identidad)
 - [Raya PSP](#raya-psp)
 - [Facturador](#facturador)
@@ -45,11 +47,13 @@ Versión 1.5.1. Requiere Node.js 22 o más nuevo. Los cambios de cada versión e
 3. **Para cobrar:** tu negocio configurado en [Configuración › Negocio](https://raya.cash/dashboard/settings/business). Sin eso, crear un pago da `MERCHANT_NOT_CONFIGURED`.
 4. **Para los webhooks:** un destino en [Developers › Webhooks](https://raya.cash/dashboard/developers/webhooks) y su secreto (`whsec_…`).
 5. **Para cobrar a nombre de otras cuentas:** una aplicación en [Developers › Apps](https://raya.cash/dashboard/developers/apps), con su `client_id`, su `client_secret` y tus URLs de redirección. Ver [Raya Connect](#raya-connect).
-6. **Para enviar [payouts](#payouts):** el descriptor del comercio configurado en [Configuración › Negocio](https://raya.cash/dashboard/settings/business). Sin eso, crear un payout da `PAYOUT_ORIGIN_UNAVAILABLE`.
+6. **Para enviar [payouts](#payouts):** los payouts activados en tu cuenta (los pedís desde [Transferencias](https://raya.cash/dashboard/connect/payouts), en Negocios › Connect del dashboard: nos contás para qué los vas a usar y revisamos tu solicitud; hasta que la aprobemos, crear un payout da `PAYOUTS_NOT_ACTIVATED`) y el descriptor del comercio configurado en [Configuración › Negocio](https://raya.cash/dashboard/settings/business) (sin eso, da `PAYOUT_ORIGIN_UNAVAILABLE`).
 7. **Para verificar identidades con [Identidad](#identidad):** Identidad activada en tu cuenta (la pedís desde [Identidad](https://raya.cash/dashboard/identity), en el dashboard: nos contás para qué la vas a usar y revisamos tu solicitud; hasta que la aprobemos, crear una verificación da `IDENTITY_NOT_ACTIVATED`) y, para el resultado, un destino de webhooks suscripto a los eventos de «Identidad». Identidad todavía no está disponible en el [sandbox](#sandbox): con una clave de prueba (`raya_sk_test_…`) responde 403 `SANDBOX_NOT_SUPPORTED`.
 8. **Para darles un CVU a tus clientes con [Raya PSP](#raya-psp):** una cuenta de empresa con Raya PSP activado (lo pedís desde [Raya PSP](https://raya.cash/dashboard/psp/customers), en el dashboard, y revisamos tu solicitud; hasta que lo aprobemos, da `PSP_NOT_ACTIVATED`) y, para enterarte de lo que pasa con tus clientes, un destino de webhooks suscripto a los eventos de «Raya PSP». Raya PSP todavía no está disponible en el [sandbox](#sandbox).
 9. **Para emitir facturas electrónicas con el [Facturador](#facturador):** el Facturador configurado en [Negocios › Facturador](https://raya.cash/dashboard/invoicing), con tu punto de venta, tu certificado y tu clave privada de ARCA (hasta que esté listo, crear una factura da `FACTURADOR_NOT_READY`) y, para el resultado, un destino de webhooks suscripto a los eventos de «Facturador». El Facturador no está disponible en el [sandbox](#sandbox).
 10. **Para cobrar en nombre de tus [merchants](#merchants):** tu negocio configurado, como para cobrar (punto 3), y los merchants habilitados en tu cuenta: si todavía no los tiene, dan `API_NOT_ENABLED` (escribinos a soporte@raya.cash).
+11. **Para enviar transferencias desde tu saldo:** las transferencias por API habilitadas en tu cuenta (vienen deshabilitadas: escribinos a soporte@raya.cash para habilitarlas; hasta entonces, `transfers.create` da `TRANSFERS_NOT_ENABLED`). Consultar y listar tus transferencias funciona igual.
+12. **Para darles un CVU fijo a los clientes que te pagan, con [cuentas dedicadas](#cuentas-dedicadas):** tu negocio configurado, como para cobrar (punto 3). Para enterarte de lo que llega a cada CVU, un destino de webhooks suscripto a los eventos de «Cuentas dedicadas». Todavía no están disponibles en el [sandbox](#sandbox).
 
 ## Instalación
 
@@ -118,7 +122,7 @@ for await (const deposit of page.autoPagingIter()) {
 
 Cada método devuelve una promesa. Los parámetros van con los nombres de la API (`external_reference`, `created_gte`) y las opciones de la llamada, como la `idempotencyKey`, en el último argumento.
 
-Cada respuesta es un objeto del SDK (`Balance`, `Transfer`, `Payment`, `Merchant`, `ConnectOrder`, `ConnectPayout`, `User`, `OAuthToken`, `IdentityVerification`, `IdentityVerificationFiles`, `PspCustomer`, `PspCustomerBalance`, `PspTransfer`, `PspBalance`, `Invoice`, `Event` o `ListObject`) cuyos campos son exactamente el JSON de la API: `JSON.stringify(payment)` y `{ ...payment }` dan ese JSON. Los valores vienen tal como los manda la API: montos `number` y fechas en string ISO 8601 (`"2026-10-24T14:00:00Z"`). Si la API suma un campo nuevo, lo ves igual (`payment.campo_nuevo`).
+Cada respuesta es un objeto del SDK (`Balance`, `Transfer`, `Payment`, `Merchant`, `DedicatedAccount`, `ConnectOrder`, `ConnectPayout`, `User`, `OAuthToken`, `IdentityVerification`, `IdentityVerificationFiles`, `PspCustomer`, `PspCustomerBalance`, `PspTransfer`, `PspBalance`, `Invoice`, `Event` o `ListObject`) cuyos campos son exactamente el JSON de la API: `JSON.stringify(payment)` y `{ ...payment }` dan ese JSON. Los valores vienen tal como los manda la API: montos `number` y fechas en string ISO 8601 (`"2026-10-24T14:00:00Z"`). Si la API suma un campo nuevo, lo ves igual (`payment.campo_nuevo`).
 
 Cada objeto trae `lastResponse`, con el `requestId` (`req_…`) que nos tenés que mandar si escribís a soporte:
 
@@ -146,7 +150,7 @@ const transfer = await Transfer.create(
 const page = await Transfer.list({ direction: "inbound" });
 ```
 
-Los dos estilos usan el mismo núcleo y se comportan igual. `config` se lee en cada request, así que cambiarlo entre llamadas surte efecto enseguida, y está sellado: asignar una opción que no existe (`config.apikey`) falla en vez de no hacer nada. Preferí `RayaClient` si tu proceso usa más de una clave o si querés configurar cada cliente por separado. `payment.refund()` usa el cliente del que vino el pago: si lo trajiste con un `RayaClient`, usa ese cliente; si no, la configuración global. Las apps tienen lo mismo: `OAuth.token(…)`, `User.retrieve(…)`, `ConnectOrder.create/retrieve/refund(…)` y `order.refund()`, con `config.apiKey` igual al access_token de la cuenta conectada. `ConnectPayout.create/retrieve/list(…)` va con tu clave secreta, igual que los merchants (`Merchant.create/retrieve/list/update/deactivate/reactivate(…)`, `merchant.update()`, `merchant.deactivate()` y `merchant.reactivate()`), Identidad (`IdentityVerification.create/retrieve/list/cancel/files(…)` y `verification.cancel()`), Raya PSP (`PspCustomer.create/retrieve/list/retrieveBalance/block/unblock/close/recreate(…)`, `customer.block()` y las otras tres acciones, `PspTransfer.create/retrieve/list(…)` y `PspBalance.retrieve()`) y el Facturador (`Invoice.create/retrieve/list(…)`). En un [sandbox](#sandbox), con su clave secreta de prueba, también `Payment.simulateTransfer(…)`.
+Los dos estilos usan el mismo núcleo y se comportan igual. `config` se lee en cada request, así que cambiarlo entre llamadas surte efecto enseguida, y está sellado: asignar una opción que no existe (`config.apikey`) falla en vez de no hacer nada. Preferí `RayaClient` si tu proceso usa más de una clave o si querés configurar cada cliente por separado. `payment.refund()` usa el cliente del que vino el pago: si lo trajiste con un `RayaClient`, usa ese cliente; si no, la configuración global. Las apps tienen lo mismo: `OAuth.token(…)`, `User.retrieve(…)`, `ConnectOrder.create/retrieve/refund(…)` y `order.refund()`, con `config.apiKey` igual al access_token de la cuenta conectada. `ConnectPayout.create/retrieve/list(…)` va con tu clave secreta, igual que los merchants (`Merchant.create/retrieve/list/update/deactivate/reactivate(…)`, `merchant.update()`, `merchant.deactivate()` y `merchant.reactivate()`), las cuentas dedicadas (`DedicatedAccount.create/retrieve/close(…)` y `account.close()`), Identidad (`IdentityVerification.create/retrieve/list/cancel/files(…)` y `verification.cancel()`), Raya PSP (`PspCustomer.create/retrieve/list/retrieveBalance/block/unblock/close/recreate(…)`, `customer.block()` y las otras tres acciones, `PspTransfer.create/retrieve/list(…)` y `PspBalance.retrieve()`) y el Facturador (`Invoice.create/retrieve/list(…)`). En un [sandbox](#sandbox), con su clave secreta de prueba, también `Payment.simulateTransfer(…)`.
 
 ## ESM, CommonJS y TypeScript
 
@@ -162,7 +166,7 @@ En TypeScript, cada objeto conoce sus campos (`payment.bank_transfer.cvu` es `st
 ```js
 import { ConnectOrder, Payment, Transfer } from "rayacash";
 
-const object = event.data.object; // Transfer | Payment | ConnectOrder | IdentityVerification | Invoice | PspCustomer | PspTransfer | PspDocumentRequest | RayaObject
+const object = event.data.object; // Transfer | Payment | DedicatedAccount | DedicatedAccountTransfer | ConnectOrder | IdentityVerification | Invoice | PspCustomer | PspTransfer | PspDocumentRequest | RayaObject
 if (object instanceof Payment) {
   console.log(object.external_reference);
 } else if (object instanceof Transfer) {
@@ -177,7 +181,7 @@ if (object instanceof Payment) {
 - La API trabaja en **pesos** (no en centavos), con hasta 2 decimales. `currency` es siempre `"ARS"`.
 - **Para mandar** un monto podés pasar un `number`, un `string` decimal, un `bigint` o un decimal exacto, como el `Decimal` de decimal.js o de Prisma (y los de big.js o bignumber.js): `15000`, `15000.5`, `"15000.50"`, `15000n` o `new Decimal("15000.50")`. Viaja como número JSON (nunca como string).
 - **El SDK nunca redondea.** Si mandás más de 2 decimales (por ejemplo, un `number` con ruido como `0.1 + 0.2`), la API responde `PARAMETER_INVALID` y no se hace nada. Si tus montos salen de cuentas o de tu base de datos, pasalos como string o como `Decimal`.
-- **Los montos que recibís** (`amount`, `fee`, `net_amount`, `available`…) llegan como `number`. Para sumar o comparar con exactitud, pasalos a centavos enteros:
+- **Los montos que recibís** (`amount`, `fee`, `net_amount`, `available`…) llegan como `number` (salvo el `amount` de un pago de [monto abierto](#monto-abierto), que es `null` hasta que llega la transferencia). Para sumar o comparar con exactitud, pasalos a centavos enteros:
 
 ```js
 let cents = 0;
@@ -185,12 +189,46 @@ for (const transfer of page) cents += Math.round(transfer.net_amount * 100);
 console.log((cents / 100).toFixed(2)); // exacto: "48169.59"
 ```
 
+## Monto abierto
+
+Si no sabés de antemano cuánto te van a pagar (una donación, una seña, una cuota que elige quien paga), creá el pago **sin `amount`**: quien paga transfiere el monto que quiera desde su banco o billetera, y ese es el monto del pago. Mandar `amount: null` es lo mismo. Los pagos sin `amount` existen desde la 1.6.0.
+
+```js
+import { RayaClient } from "rayacash";
+
+const client = new RayaClient(process.env.RAYA_SECRET_KEY);
+
+const payment = await client.payments.create(
+  { description: "Donación", external_reference: "donacion-731" },
+  { idempotencyKey: donation.paymentIdempotencyKey }, // un UUID v4 guardado con la donación
+);
+console.log(payment.amount); // null: el monto lo decide quien paga
+console.log(payment.checkout_url); // https://raya.cash/pago/…: el CVU y el alias, sin un monto
+```
+
+La primera transferencia que llega deja el pago `succeeded`, **sea del monto que sea**, y lo que llegó es el monto del pago. Por eso, antes de entregar, decidí con `amount_received` y no solo con el `status`:
+
+```js
+if (event.type === "payment.succeeded") {
+  const payment = event.data.object;
+  // Lo que transfirieron: en un pago de monto abierto, payment.amount es lo mismo.
+  registerDonation(payment.external_reference, payment.amount_received);
+}
+```
+
+- **`payment.amount` es `null`** mientras no llega la transferencia (`pending` o `expired`); cuando llega, es lo recibido, igual a `amount_received`. En TypeScript, `Payment.amount` es `number | null`: en un pago con monto, siempre es un número.
+- **Cuenta solo la primera transferencia.** Un pago de monto abierto nunca falla por el monto (`failure_code` nunca es `amount_mismatch`), y si quien paga transfiere otra vez al mismo CVU, esa transferencia se la devolvemos sola.
+- **Si esperás un mínimo** (por ejemplo, una seña), comparalo con `amount_received` antes de entregar: una transferencia de $ 1 también deja el pago `succeeded`.
+- **Nunca mandes `amount: 0`** para pedir un monto abierto: da `InvalidRequestError` con `code === "PARAMETER_INVALID"`. Sin `amount` y con `amount: null` es el mismo request, también para la idempotencia: reusar la `idempotencyKey` de un pago con monto para uno sin monto (o al revés) da `IdempotencyError` con `code === "IDEMPOTENCY_KEY_REUSED"`.
+- **Los links de pago de monto abierto** que creás en el dashboard también crean pagos así: aunque tu integración nunca cree uno sin `amount`, te pueden llegar `payment.*` con `amount` en `null`.
+- En el [sandbox](#sandbox), `testHelpers.payments.simulateTransfer` necesita el `amount` de un pago de monto abierto: sin él da `InvalidRequestError` con `code === "PARAMETER_MISSING"` (y `error.param` en `amount`).
+
 ## Idempotencia
 
 Con una `Idempotency-Key` podés reintentar un POST sin miedo a que se haga dos veces: si ya lo procesamos, te devolvemos el mismo resultado.
 
 - **`transfers.create`, `connect.payouts.create`, `psp.transfers.create` e `invoices.create` exigen la `idempotencyKey`.** Generá un UUID v4 (`crypto.randomUUID()`) para cada transferencia, payout o factura, **guardalo con la operación en tu base antes de llamar** y reusalo en cada reintento. Así, si tu proceso se corta después de mandar la request, el reintento no transfiere ni factura dos veces.
-- En `payments.create`, `payments.refund`, las escrituras de los merchants (`payments.merchants.create`, `update`, `deactivate` y `reactivate`), `connect.orders.create`, `connect.orders.refund`, `identity.verifications.create`, `identity.verifications.cancel`, `psp.customers.create` y las acciones de un cliente (`psp.customers.block`, `unblock`, `close` y `recreate`) es opcional pero recomendada. Si no la pasás, el SDK genera una que protege solo los reintentos de esa llamada. `oauth.token` y `testHelpers.payments.simulateTransfer` (del [sandbox](#sandbox)) son los únicos POST que no la llevan: el `code` se canjea una sola vez y un pago se simula una sola vez.
+- En `payments.create`, `payments.refund`, las escrituras de los merchants (`payments.merchants.create`, `update`, `deactivate` y `reactivate`), las de las cuentas dedicadas (`dedicatedAccounts.create` y `close`), `connect.orders.create`, `connect.orders.refund`, `identity.verifications.create`, `identity.verifications.cancel`, `psp.customers.create` y las acciones de un cliente (`psp.customers.block`, `unblock`, `close` y `recreate`) es opcional pero recomendada. Si no la pasás, el SDK genera una que protege solo los reintentos de esa llamada. `oauth.token` y `testHelpers.payments.simulateTransfer` (del [sandbox](#sandbox)) son los únicos POST que no la llevan: el `code` se canjea una sola vez y un pago se simula una sola vez.
 - El SDK reintenta siempre con la misma clave. La que usó queda en `obj.lastResponse.idempotencyKey` y en `error.idempotencyKey`, para que puedas reintentar más tarde.
 - Guardamos cada clave 24 horas, para toda tu cuenta. Usar la misma clave con otros parámetros da `IdempotencyError` con `code === "IDEMPOTENCY_KEY_REUSED"`.
 - Si una transferencia o un payout terminó `failed`, o una factura terminó `rejected` o `failed`, para intentarlo de nuevo usá una clave **nueva**: con la misma te devolvemos la respuesta original.
@@ -229,7 +267,7 @@ El SDK reintenta solo lo que es seguro reintentar, siempre con la misma `Idempot
 
 - Por defecto, **2 reintentos** (3 intentos en total). Cambialo con `new RayaClient({ maxNetworkRetries: … })` o por llamada con `{ maxNetworkRetries: 0 }` en las opciones.
 - Si el servidor pide esperar más de 60 s (`Retry-After`), el SDK no se queda esperando: lanza el error con `error.retryAfter` (en segundos) para que lo reprogrames.
-- **Timeout:** 65 s por intento (10 s para conectar), en **milisegundos**: `65_000`. Crear un pago puede tardar hasta 40 s si damos de alta un CVU nuevo, y crear un merchant o cambiar su descriptor, hasta 45 s; el servidor corta a los 60 s, así que no lo bajes de 60 000. Cambialo con `new RayaClient({ timeout: … })` o por llamada con `{ timeout: 90_000 }`.
+- **Timeout:** 65 s por intento (10 s para conectar), en **milisegundos**: `65_000`. Crear un pago puede tardar hasta 40 s si damos de alta un CVU nuevo, y crear un merchant o cambiar su descriptor, o crear una cuenta dedicada, hasta 45 s; el servidor corta a los 60 s, así que no lo bajes de 60 000. Cambialo con `new RayaClient({ timeout: … })` o por llamada con `{ timeout: 90_000 }`.
 
 ```js
 const client = new RayaClient({ maxNetworkRetries: 4, timeout: 90_000 });
@@ -348,6 +386,101 @@ En el estilo global son `Merchant.create`, `retrieve`, `list`, `update`, `deacti
 - **El CUIT o CUIL y el nombre de un merchant pueden ser datos personales** (los de una persona humana): no los escribas en logs (`console.log(merchant)` los muestra). Por eso la lista no filtra por `tax_id`: iría en la URL.
 
 `client.payments.merchants` (con la clase `Merchant`) existe desde la 1.5.0. Hay un ejemplo completo en [`examples/cobrar-a-nombre-de-un-merchant.mjs`](examples/cobrar-a-nombre-de-un-merchant.mjs) y la guía entera en la [referencia de la API › Merchants](https://raya.cash/api/payments/merchants).
+
+## Cuentas dedicadas
+
+Con una **cuenta dedicada** le das a cada cliente que te paga un CVU fijo, solo para él: un CVU nuevo, que nunca usó nadie, con su alias. Toda transferencia que llega a ese CVU (o a su alias) mientras la cuenta está `active` la aceptamos: se suma a tu saldo como un cobro, con el plazo de liquidación de tu cuenta, y te avisamos con el webhook `dedicated_account.transfer_received`. Si la creás con `amount`, acepta solo ese monto: una transferencia por otro monto la devolvemos a quien la hizo. No es un pago de `payments.create`, que tiene un CVU exclusivo hasta que se paga o vence: una cuenta dedicada recibe todas las transferencias que le hagan, hasta que la cerrás (o, si la creás de un solo uso, solo la primera que aceptamos). Tampoco es [Raya PSP](#raya-psp), donde cada cliente tiene un CVU a su nombre y su propio saldo: lo que llega a una cuenta dedicada se suma a tu saldo. Las cuentas dedicadas van con tu clave secreta y todavía no están disponibles en el [sandbox](#sandbox) (con una clave de prueba, `raya_sk_test_…`, responden 403 `SANDBOX_NOT_SUPPORTED`). La guía completa está en la [referencia de la API › Cuentas dedicadas](https://raya.cash/api/dedicated-accounts).
+
+El flujo:
+
+1. **Creá la cuenta** con lo que quieras que vuelva en ella (`description`, `external_reference` y `metadata`; los dos últimos, también en los eventos de sus transferencias) y, si querés, con `amount` (el único monto que acepta), con `single_use: true` (acepta una sola transferencia) o con el `alias` que prefieras. Todo es opcional. Vuelve `201` con `status: "active"`, el CVU en `cvu` y su alias. Puede tardar hasta 45 s (el timeout por defecto, 65 s, alcanza).
+
+   ```js
+   import { RayaClient } from "rayacash";
+
+   const client = new RayaClient(process.env.RAYA_SECRET_KEY);
+
+   const account = await client.dedicatedAccounts.create(
+     {
+       amount: 45000, // opcional: sin amount, la cuenta acepta cualquier monto
+       description: "Cuenta del cliente 8812",
+       external_reference: "cliente-8812", // tu id del cliente, nunca datos personales
+       metadata: { cliente_id: "8812" },
+     },
+     { idempotencyKey: customer.accountIdempotencyKey }, // un UUID v4 guardado con tu cliente
+   );
+   console.log(account.cvu, account.alias); // dáselos a tu cliente: son solo suyos
+   ```
+
+2. **Esperá las transferencias.** Cada una que aceptamos te llega como `dedicated_account.transfer_received`, con la `DedicatedAccountTransfer` en `event.data.object`; cada una que devolvemos, como `dedicated_account.transfer_returned`, con el motivo en `return_reason`. Guardalas por su `id` (`dat_…`): el mismo evento puede llegar más de una vez.
+
+   ```js
+   if (event.type === "dedicated_account.transfer_received") {
+     const transfer = event.data.object;
+     // external_reference y metadata son los de la cuenta: con ellos sabés de qué cliente es.
+     registerPayment(transfer.id, transfer.external_reference, transfer.amount);
+   } else if (event.type === "dedicated_account.transfer_returned") {
+     console.log(event.data.object.return_reason); // por ejemplo, "amount_mismatch": otro monto
+   }
+   ```
+
+3. **Leé la cuenta** por su CVU cuando la necesites:
+
+   ```js
+   const current = await client.dedicatedAccounts.retrieve(account.cvu);
+   console.log(current.status, current.amount); // "active" 45000
+   ```
+
+4. **Cerrala** cuando ya no la necesites. Es definitivo: las transferencias que lleguen después las devolvemos a quien las hizo, y el CVU y su alias no se vuelven a usar.
+
+   ```js
+   const closed = await client.dedicatedAccounts.close(account.cvu);
+   console.log(closed.status, closed.closed_by); // "closed" "account"
+   ```
+
+| Método | Endpoint | Devuelve |
+|---|---|---|
+| `client.dedicatedAccounts.create(params?, options?)` | `POST /v1/dedicated_accounts` | `DedicatedAccount` |
+| `client.dedicatedAccounts.retrieve(cvu, options?)` | `GET /v1/dedicated_accounts/:cvu` | `DedicatedAccount` |
+| `client.dedicatedAccounts.close(cvu, options?)` | `POST /v1/dedicated_accounts/:cvu/close` | `DedicatedAccount` |
+
+En el estilo global son `DedicatedAccount.create`, `retrieve` y `close(cvu)`; en la instancia, `account.close()`, con el cliente del que vino.
+
+| Estado | Qué quiere decir |
+|---|---|
+| `active` | Acepta transferencias (si tiene `amount`, solo por ese monto; si es de un solo uso, una sola). `closed_at` y `closed_by` son `null`. |
+| `closed` | Cerrada: las transferencias que lleguen las devolvemos a quien las hizo. `closed_by` dice quién la cerró: `account` (vos), `raya` (nosotros) o `single_use` (era de un solo uso y ya aceptamos su transferencia); es un string abierto: pueden sumarse valores. |
+
+| Evento | Cuándo | `event.data.object` |
+|---|---|---|
+| `dedicated_account.created` | Creaste una cuenta dedicada: su CVU ya puede recibir transferencias. | `DedicatedAccount` (`active`) |
+| `dedicated_account.transfer_received` | Llegó una transferencia al CVU de una cuenta dedicada y la aceptamos. | `DedicatedAccountTransfer` (`received`) |
+| `dedicated_account.transfer_returned` | Devolvimos a quien la hizo una transferencia a una cuenta dedicada que no aceptamos: por ejemplo, por otro monto que el de la cuenta o porque la cuenta estaba cerrada. | `DedicatedAccountTransfer` (`returned`) |
+| `dedicated_account.closed` | Se cerró una cuenta dedicada: las transferencias que lleguen a su CVU se devuelven a quien las hizo. | `DedicatedAccount` (`closed`) |
+
+Por qué devolvimos una transferencia (`return_reason`, un string abierto: pueden sumarse valores):
+
+| `return_reason` | Qué pasó |
+|---|---|
+| `amount_mismatch` | La cuenta tiene `amount` y llegó otro monto (más o menos). |
+| `account_closed` | La cuenta estaba cerrada. |
+| `account_unavailable` | Tu cuenta de Raya no podía recibir en ese momento. |
+| `amount_not_supported` | Más de 99999999.99, o un importe que no pudimos leer (entonces `amount` es `null`). |
+
+- **Con `amount`**, aceptamos solo transferencias por exactamente ese monto: una por otro monto (más o menos) la devolvemos a la cuenta de origen, normalmente en unos minutos, y te avisamos con `dedicated_account.transfer_returned`. A veces la revisamos antes de devolverla y puede demorar; si no se puede devolver, la resolvemos por soporte. **Sin `amount`** (o con `amount: null`), la cuenta acepta cualquier monto hasta 99999999.99 por transferencia; más que eso la devolvemos (`amount_not_supported`). `amount` acepta lo mismo que en `payments.create` (ver [Montos](#montos)).
+- **De un solo uso:** con `single_use: true`, la cuenta acepta una sola transferencia. Con la primera que aceptamos (si tiene `amount`, la primera por exactamente ese monto) la cerramos sola, en ese mismo momento: queda `closed`, con `closed_by` en `single_use` y `closed_at` en cuándo la aceptamos, y te llegan `dedicated_account.transfer_received` y `dedicated_account.closed`, en cualquier orden. Las que no aceptamos (por otro monto o por más de 99999999.99) no la usan: las devolvemos y la cuenta sigue `active`. Si llegan dos a la vez, aceptamos una sola y devolvemos la otra; las que lleguen después de usada las devolvemos (`account_closed`), y desde la app o la web de Raya ya no se le puede transferir (se rechaza antes de salir). Podés cerrarla antes de que se use (`closed_by` en `account`), y cerrar una ya usada la devuelve como está. Sin `single_use` (o con `false` o `null`), la cuenta no se cierra sola: sigue aceptando las transferencias que cumplen sus reglas (como `amount`) hasta que se cierra.
+- **El alias.** Si no pedís uno, lo generamos; si no pudimos registrarlo, `alias` es `null` y mostrás solo el CVU. Uno pedido tiene de 6 a 20 caracteres (letras sin tildes ni ñ, números, punto o guion) y empieza y termina con una letra o un número; lo guardamos en minúsculas. Si no cumple, `InvalidRequestError` con `code === "PARAMETER_INVALID"` y `error.param` en `alias`; si no está disponible, `UnprocessableEntityError` con `code === "ALIAS_UNAVAILABLE"`: probá con otro, también si te lo respondemos al reintentar. El alias no se libera al cerrar la cuenta.
+- **`holder_name`** es el titular que ve quien transfiere: el nombre de tu negocio de Configuración › Negocio cuando creaste la cuenta (o `RAYA CASH`, si no tenías uno o no lo pudimos usar en ese momento). No cambia después.
+- **Si no pudimos darte el CVU,** `create` da `APIError` con `code === "BANK_UNAVAILABLE"` y `error.retryAfter` en 120: no se creó nada y el SDK no reintenta solo. Probá de nuevo en un rato, con la misma `idempotencyKey`.
+- **Si no te llegó la respuesta** (`APIConnectionError`) o `create` dio `APIError` con `code === "INTERNAL_ERROR"`, la cuenta puede haberse creado: reintentá con la misma `idempotencyKey`, nunca con otra, y si se creó te la devolvemos (mientras tanto, puede dar `IdempotencyError` con `code === "IDEMPOTENCY_KEY_IN_USE"`: esperá y seguí con la misma).
+- **Tope diario:** cada alta que intentás, también las que no se crearon, suma a un tope por día. Al llegar, `create` da `RateLimitError` con `error.data.limit` en `daily` y `error.retryAfter`. Creá de a una: varias a la vez pueden dar `APIError` con `code === "TEMPORARILY_UNAVAILABLE"` y `error.retryAfter` (si es de 60 s o menos, el SDK espera y reintenta solo, con la misma `idempotencyKey`).
+- **Crear** necesita tu negocio configurado (si no, `PermissionDeniedError` con `code === "MERCHANT_NOT_CONFIGURED"`). Si tu cuenta todavía no tiene las cuentas dedicadas habilitadas, `create`, `retrieve` y `close` dan `PermissionDeniedError` con `code === "API_NOT_ENABLED"`: escribinos a soporte@raya.cash. Un CVU que no es de una cuenta dedicada tuya da `NotFoundError` con `code === "DEDICATED_ACCOUNT_NOT_FOUND"`. Cerrar una cuenta ya cerrada la devuelve igual. También podemos cerrarla nosotros (`closed_by` en `raya`): te avisamos con `dedicated_account.closed`.
+- **El CVU va como texto:** `retrieve` y `close` reciben el string de 22 dígitos (como número perdería los ceros de adelante). Antes de mandar, el SDK solo chequea eso, que `metadata` sea un objeto y que `amount` sea un monto; el formato del alias y del CVU, que `single_use` sea `true` o `false`, los largos y el rango del monto los valida la API.
+- **No hay listado:** los webhooks son el registro de lo que aceptamos y devolvemos. Deduplicá cada transferencia por `event.data.object.id` (`dat_…`) y los demás eventos por `event.id`; si tu endpoint estuvo caído, reenviá los eventos desde Developers › Webhooks (hasta 30 días). Si alguien te dice que transfirió a una cuenta dedicada y no tenés su evento, escribinos a soporte@raya.cash con el CVU, la fecha y el monto. Los eventos los elegís en el grupo «Cuentas dedicadas» de Developers › Webhooks.
+- **No son pagos ni transferencias:** lo que llega a una cuenta dedicada no aparece en `transfers.list` ni en los pagos, no emite `transfer.*` ni `payment.*` y no se puede reembolsar por la API.
+- **Desde Raya** (la app o la web, con el saldo de una cuenta de Raya) también se puede pagar a una cuenta dedicada; si tiene `amount`, una transferencia por otro monto no se puede hacer (se rechaza antes de salir). Por la API no: `transfers.create`, los payouts de Raya Connect y las transferencias de Raya PSP a un CVU o alias de una cuenta dedicada dan `UnprocessableEntityError` con `code === "DESTINATION_NOT_SUPPORTED"`.
+
+`client.dedicatedAccounts` (con las clases `DedicatedAccount` y `DedicatedAccountTransfer`) existe desde la 1.6.0. Hay un ejemplo completo en [`examples/cuentas-dedicadas.mjs`](examples/cuentas-dedicadas.mjs) y la guía entera en la [referencia de la API › Cuentas dedicadas](https://raya.cash/api/dedicated-accounts).
 
 ## Identidad
 
@@ -840,7 +973,7 @@ El flujo tiene cuatro pasos:
    ```
 
 - Los eventos de los pagos que crea tu app (`connect.order.created`, `connect.order.succeeded`, `connect.order.failed` y `connect.order.refunded`) llegan a tus webhooks con el `ConnectOrder` en `event.data.object`; el comercio conectado recibe los `payment.*` del mismo cobro con su propia clave. Con `notification_url` elegís el destino, por id (`we_…`) o por URL; sin él, van a tus destinos suscriptos a `connect.order.*`.
-- `expires_in` (de 300 a 864000 segundos) acorta o alarga el plazo de pago; por defecto es el del comercio conectado (24 horas). Cada pago `pending` ocupa un CVU del comercio: no lo alargues más de lo necesario.
+- `expires_in` (de 300 a 864000 segundos) acorta o alarga el plazo de pago; por defecto es el del comercio conectado (60 minutos). Cada pago `pending` ocupa un CVU del comercio: no lo alargues más de lo necesario.
 - Si la cuenta desconecta tu app (Configuración › Apps externas), el access_token deja de valer: `AuthenticationError` con `code === "ACCESS_TOKEN_REVOKED"`. Pedile que vuelva a autorizar y guardá el token nuevo. Los pagos `pending` siguen hasta vencer.
 - La cuenta conectada no necesita haber configurado su negocio en Raya: si no lo hizo (`user.merchant` es `null`), el primer pago le crea el comercio con sus datos legales. `PermissionDeniedError` con `code === "CONNECTED_ACCOUNT_NOT_CONFIGURED"` queda para el caso raro de una cuenta sin CUIT/CUIL válido (lo resuelve soporte); si no puede operar, `CONNECTED_ACCOUNT_LOCKED` (con `error.data.reason`). Un code vencido, ya usado o con otra `redirect_uri` da `InvalidRequestError` con `code === "OAUTH_GRANT_INVALID"`.
 - El access_token vale en todos los lugares donde va la clave: `new RayaClient(accessToken)`, `config.apiKey`, `RAYA_SECRET_KEY` o la opción `apiKey` de una llamada. Con él solo podés usar `users` y `connect.orders`; el resto de la API, incluidos los payouts, va con tu clave secreta.
@@ -882,6 +1015,7 @@ for await (const sent of page.autoPagingIter()) {
 - Descontamos `amount` de tu saldo apenas lo creás. Si el destino es una cuenta de Raya, vuelve `completed`; si no, queda `pending` hasta que se procesa (en general, en uno o dos minutos) y te avisamos con `transfer.sent` o `transfer.failed`, con el mismo `id`, el mismo `amount` y el `processing_fee` en `fee`. Si falla o se revierte (`failed` o `reversed`), te devolvemos `amount` entero a tu saldo, incluida la comisión.
 - La `idempotencyKey` es obligatoria (ver [Idempotencia](#idempotencia)): guardala antes de llamar y reusala en cada reintento, y nunca se envía dos veces.
 - Sale solo de tu saldo disponible (si no alcanza, `UnprocessableEntityError` con `code === "INSUFFICIENT_BALANCE"`). Los cobros de tus pagos se suman cuando se liquidan: un pago `succeeded` no significa que ya puedas enviar ese dinero.
+- Si tu cuenta todavía no tiene los payouts activados (no los pediste, estamos revisando tu solicitud o no la aprobamos), `connect.payouts.create` da `PermissionDeniedError` con `code === "PAYOUTS_NOT_ACTIVATED"` y no se descuenta nada: pedilos desde [Transferencias](https://raya.cash/dashboard/connect/payouts), en el dashboard. `retrieve` y `list` funcionan igual. Si no la aprobamos, escribinos a soporte@raya.cash.
 - Si tu negocio todavía no tiene una cuenta propia desde la que enviar, `connect.payouts.create` da `PermissionDeniedError` con `code === "PAYOUT_ORIGIN_UNAVAILABLE"`: primero configurá el descriptor del comercio en [Configuración › Negocio](https://raya.cash/dashboard/settings/business). Un id que no existe o que no es de un payout tuyo da `NotFoundError` con `code === "PAYOUT_NOT_FOUND"`.
 - Los payouts todavía no están disponibles en el sandbox: con una clave de prueba (`raya_sk_test_…`) responden 403 `SANDBOX_NOT_SUPPORTED`.
 
@@ -894,13 +1028,13 @@ Todos los errores extienden `RayaError` (que extiende `Error`). **Decidí con `e
 | Clase | HTTP | Códigos | Qué hacer |
 |---|---|---|---|
 | `InvalidRequestError` | 400, 405, 413 y los demás `4xx` | `PARAMETER_MISSING`, `PARAMETER_INVALID`, `PARAMETER_UNKNOWN`, `INVALID_JSON`, `OAUTH_GRANT_INVALID`, `OAUTH_GRANT_TYPE_UNSUPPORTED`… | Corregí la request: `error.param` dice qué parámetro falló. |
-| `NotFoundError` (subclase de la anterior) | 404 | `PAYMENT_NOT_FOUND`, `TRANSFER_NOT_FOUND`, `ORDER_NOT_FOUND`, `USER_NOT_FOUND`, `NOT_FOUND`, `PAYOUT_NOT_FOUND`, `VERIFICATION_NOT_FOUND`, `CUSTOMER_NOT_FOUND`, `INVOICE_NOT_FOUND`, `MERCHANT_NOT_FOUND` | No existe o no es de tu cuenta (ni de la cuenta conectada). `MERCHANT_NOT_FOUND` en `payments.create` trae `error.param` en `merchant`. |
+| `NotFoundError` (subclase de la anterior) | 404 | `PAYMENT_NOT_FOUND`, `TRANSFER_NOT_FOUND`, `ORDER_NOT_FOUND`, `USER_NOT_FOUND`, `NOT_FOUND`, `PAYOUT_NOT_FOUND`, `VERIFICATION_NOT_FOUND`, `CUSTOMER_NOT_FOUND`, `INVOICE_NOT_FOUND`, `MERCHANT_NOT_FOUND`, `DEDICATED_ACCOUNT_NOT_FOUND` | No existe o no es de tu cuenta (ni de la cuenta conectada). `MERCHANT_NOT_FOUND` en `payments.create` trae `error.param` en `merchant`. `DEDICATED_ACCOUNT_NOT_FOUND`: ese CVU no es de una [cuenta dedicada](#cuentas-dedicadas) tuya. |
 | `AuthenticationError` | 401 | `API_KEY_MISSING`, `API_KEY_INVALID`, `API_KEY_EXPIRED`, `ACCESS_TOKEN_MISSING`, `ACCESS_TOKEN_INVALID`, `ACCESS_TOKEN_REVOKED`, `OAUTH_CLIENT_INVALID`… | Revisá la clave secreta o el access_token. `ACCESS_TOKEN_REVOKED`: la cuenta desconectó tu app. |
-| `PermissionDeniedError` | 403 | `API_KEY_ACCOUNT_LOCKED`, `API_NOT_ENABLED`, `MERCHANT_NOT_CONFIGURED`, `TRANSFERS_BLOCKED`, `CONNECTED_ACCOUNT_LOCKED`, `CONNECTED_ACCOUNT_NOT_CONFIGURED`, `APP_DISABLED`, `PAYOUT_ORIGIN_UNAVAILABLE`, `SANDBOX_NOT_SUPPORTED`, `SANDBOX_ONLY`, `IDENTITY_NOT_ACTIVATED`, `PSP_NOT_ACTIVATED`, `FACTURADOR_NOT_READY`, `API_KEY_IP_NOT_ALLOWED`, `API_KEY_DESTINATION_NOT_ALLOWED` | La cuenta (o la cuenta conectada) no puede hacer esto todavía. `API_NOT_ENABLED`: la API todavía no está habilitada para tu cuenta, o todavía no tiene los [merchants](#merchants) habilitados: escribinos a soporte@raya.cash. `SANDBOX_NOT_SUPPORTED`: ese endpoint todavía no está disponible en el sandbox (usaste una credencial de prueba). `SANDBOX_ONLY`: `testHelpers` solo funciona en un sandbox, con su clave secreta de prueba. `IDENTITY_NOT_ACTIVATED`: activá Identidad desde el dashboard antes de crear verificaciones. Si no la aprobamos, escribinos a soporte@raya.cash. `PSP_NOT_ACTIVATED`: tu cuenta todavía no tiene Raya PSP aprobado. `FACTURADOR_NOT_READY`: tu Facturador todavía no está listo para emitir (el motivo, en `error.data.reason`): revisalo en Negocios › Facturador. `API_KEY_IP_NOT_ALLOWED`: tu clave es [restringida](#seguridad) por IP y la request salió de una IP que no está permitida (la que vimos, en `error.data.ip`; `error.data` es `null` si no pudimos determinarla): sumala rotando la clave en Developers › API Keys. `API_KEY_DESTINATION_NOT_ALLOWED`: tu clave solo puede transferir a cuentas del mismo titular (no se descontó nada). |
+| `PermissionDeniedError` | 403 | `API_KEY_ACCOUNT_LOCKED`, `API_NOT_ENABLED`, `MERCHANT_NOT_CONFIGURED`, `TRANSFERS_BLOCKED`, `CONNECTED_ACCOUNT_LOCKED`, `CONNECTED_ACCOUNT_NOT_CONFIGURED`, `APP_DISABLED`, `PAYOUT_ORIGIN_UNAVAILABLE`, `SANDBOX_NOT_SUPPORTED`, `SANDBOX_ONLY`, `IDENTITY_NOT_ACTIVATED`, `PSP_NOT_ACTIVATED`, `FACTURADOR_NOT_READY`, `API_KEY_IP_NOT_ALLOWED`, `API_KEY_DESTINATION_NOT_ALLOWED`, `ACCOUNT_DESTINATION_NOT_ALLOWED`, `PAYOUTS_NOT_ACTIVATED`, `TRANSFERS_NOT_ENABLED` | La cuenta (o la cuenta conectada) no puede hacer esto todavía. `API_NOT_ENABLED`: la API todavía no está habilitada para tu cuenta, o todavía no tiene los [merchants](#merchants) o las [cuentas dedicadas](#cuentas-dedicadas) habilitados: escribinos a soporte@raya.cash. `SANDBOX_NOT_SUPPORTED`: ese endpoint todavía no está disponible en el sandbox (usaste una credencial de prueba). `SANDBOX_ONLY`: `testHelpers` solo funciona en un sandbox, con su clave secreta de prueba. `IDENTITY_NOT_ACTIVATED`: activá Identidad desde el dashboard antes de crear verificaciones. Si no la aprobamos, escribinos a soporte@raya.cash. `PSP_NOT_ACTIVATED`: tu cuenta todavía no tiene Raya PSP aprobado. `FACTURADOR_NOT_READY`: tu Facturador todavía no está listo para emitir (el motivo, en `error.data.reason`): revisalo en Negocios › Facturador. `API_KEY_IP_NOT_ALLOWED`: tu clave es [restringida](#seguridad) por IP y la request salió de una IP que no está permitida (la que vimos, en `error.data.ip`; `error.data` es `null` si no pudimos determinarla): sumala rotando la clave en Developers › API Keys. `API_KEY_DESTINATION_NOT_ALLOWED`: tu clave solo puede transferir a cuentas del mismo titular (no se descontó nada). `ACCOUNT_DESTINATION_NOT_ALLOWED`: tu cuenta solo puede transferir a cuentas del mismo titular, con cualquier clave (rotarla no lo cambia; no se descontó nada). Si necesitás cambiarlo, escribinos a soporte@raya.cash. `PAYOUTS_NOT_ACTIVATED`: activá los payouts desde Negocios › Connect › Transferencias antes de crearlos (no se descontó nada); si no aprobamos tu solicitud, escribinos a soporte@raya.cash. `TRANSFERS_NOT_ENABLED`: escribinos a soporte@raya.cash para habilitar las transferencias por API en tu cuenta, que vienen deshabilitadas (no se descontó nada). |
 | `IdempotencyError` | 409 | `IDEMPOTENCY_KEY_REUSED`, `IDEMPOTENCY_KEY_IN_USE` | Una clave por operación; si está en uso, reintentá más tarde con la misma. |
 | `ConflictError` | 409 | `PAYMENT_NOT_REFUNDABLE`, `PAYMENT_NOT_PENDING`, `VERIFICATION_NOT_CANCELABLE`, `CUSTOMER_ALREADY_EXISTS`, `CUSTOMER_STATUS_CONFLICT`, `MERCHANT_STATUS_CONFLICT` | Mirá `error.data.status` (y, en un reembolso, `error.data.reason`). `PAYMENT_NOT_PENDING`: ese pago de prueba ya no está pendiente, así que no se puede simular. `CUSTOMER_ALREADY_EXISTS`: ya tenés ese cliente, o ya usaste esa verificación de Identidad para otro (`error.data.customer`). `CUSTOMER_STATUS_CONFLICT`: el estado del cliente no lo permite (y `error.data.blocked_by`, quién lo bloqueó). `MERCHANT_STATUS_CONFLICT`: el merchant está `inactive` (y `error.data.deactivated_by`, quién lo desactivó). |
-| `UnprocessableEntityError` | 422 | `INSUFFICIENT_BALANCE`, `LIMIT_EXCEEDED`, `DESTINATION_NOT_FOUND`, `DESTINATION_INACTIVE`, `DESTINATION_NOT_SUPPORTED`, `REFUND_FAILED`, `CUSTOMER_INSUFFICIENT_BALANCE`, `CUSTOMER_DATA_MISMATCH`, `TAX_ID_NOT_REGISTERED`, `DESCRIPTOR_REJECTED` | No se arregla reintentando: mostráselo a la persona. `CUSTOMER_DATA_MISMATCH`: la razón social de una persona jurídica (`error.data.field` en `name`) no coincide con la del Registro Nacional de Sociedades. `DESCRIPTOR_REJECTED`: no aceptamos el descriptor de un merchant (`error.data.field` en `descriptor`): probá con otro. |
-| `RateLimitError` | 429 | `RATE_LIMITED` | Esperá `error.retryAfter` segundos. Si es el tope de verificaciones de Identidad, `error.data.limit` es `open` o `daily`; si es el tope diario de altas de merchants, `daily`. |
+| `UnprocessableEntityError` | 422 | `INSUFFICIENT_BALANCE`, `LIMIT_EXCEEDED`, `DESTINATION_NOT_FOUND`, `DESTINATION_INACTIVE`, `DESTINATION_NOT_SUPPORTED`, `REFUND_FAILED`, `CUSTOMER_INSUFFICIENT_BALANCE`, `CUSTOMER_DATA_MISMATCH`, `TAX_ID_NOT_REGISTERED`, `DESCRIPTOR_REJECTED`, `ALIAS_UNAVAILABLE` | No se arregla reintentando: mostráselo a la persona. `CUSTOMER_DATA_MISMATCH`: la razón social de una persona jurídica (`error.data.field` en `name`) no coincide con la del Registro Nacional de Sociedades. `DESCRIPTOR_REJECTED`: no aceptamos el descriptor de un merchant (`error.data.field` en `descriptor`): probá con otro. `ALIAS_UNAVAILABLE`: el alias que pediste para una [cuenta dedicada](#cuentas-dedicadas) no está disponible (`error.data.field` en `alias`): probá con otro. `DESTINATION_NOT_SUPPORTED` también es el de una transferencia, un payout o una transferencia de Raya PSP al CVU o al alias de una cuenta dedicada. |
+| `RateLimitError` | 429 | `RATE_LIMITED` | Esperá `error.retryAfter` segundos. Si es el tope de verificaciones de Identidad, `error.data.limit` es `open` o `daily`; si es el tope diario de altas de merchants o de cuentas dedicadas, `daily`. |
 | `APIError` | 5xx y 408 | `INTERNAL_ERROR`, `BANK_UNAVAILABLE`, `CVU_UNAVAILABLE`, `API_UNAVAILABLE`, `TEMPORARILY_UNAVAILABLE` | Reintentá más tarde, en los POST con la misma `idempotencyKey`. |
 | `APIConnectionError` | — | `NETWORK_ERROR`, `TIMEOUT` | No llegó respuesta: reintentá con la misma `idempotencyKey`. |
 
@@ -931,7 +1065,7 @@ Un reembolso que la red todavía no confirmó sale como `APIError` con `code ===
 
 ## Webhooks
 
-Te avisamos en tu servidor apenas pasa algo: `payment.succeeded` cuando llega la transferencia de un pago, `transfer.received` cuando te depositan, `connect.order.succeeded` cuando se acredita un pago de tu app, `identity.verification.verified` cuando verificamos a una persona, `psp.transfer.received` cuando le transfieren a un cliente de Raya PSP, `invoice.issued` cuando ARCA autoriza una factura, etc. **Antes de procesar un evento, verificá la firma**:
+Te avisamos en tu servidor apenas pasa algo: `payment.succeeded` cuando llega la transferencia de un pago, `transfer.received` cuando te depositan, `connect.order.succeeded` cuando se acredita un pago de tu app, `identity.verification.verified` cuando verificamos a una persona, `psp.transfer.received` cuando le transfieren a un cliente de Raya PSP, `invoice.issued` cuando ARCA autoriza una factura, `dedicated_account.transfer_received` cuando aceptamos una transferencia a una cuenta dedicada, etc. **Antes de procesar un evento, verificá la firma**:
 
 ```js
 import express from "express";
@@ -968,12 +1102,14 @@ app.post("/webhooks/raya", express.raw({ type: "application/json" }), (req, res)
 - El mismo evento puede llegar más de una vez y desordenado: guardá los `event.id` que procesaste y, si necesitás el estado actual, consultá el objeto con la API.
 - `event.data.object` es el `Transfer`, el `Payment`, el `ConnectOrder` o la `IdentityVerification` tal como estaba cuando ocurrió el evento. Los `connect.order.*` le llegan al dueño de la app; el comercio conectado recibe los `payment.*` del mismo cobro. Los `identity.verification.*` traen la verificación siempre con `person` en `null`: pedí los datos con `client.identity.verifications.retrieve(id)`.
 - El `Payment` de un cobro en nombre de uno de tus [merchants](#merchants) trae su `id` en `merchant` (si no, `null`): los merchants no tienen eventos propios.
+- El `Payment` de un pago de [monto abierto](#monto-abierto) trae `amount` en `null` hasta que llega la transferencia (por ejemplo, en `payment.created`): en `payment.succeeded`, decidí con `amount_received`.
+- Los de las [cuentas dedicadas](#cuentas-dedicadas) traen la `DedicatedAccount` (`dedicated_account.created` y `dedicated_account.closed`) o la `DedicatedAccountTransfer` (`dedicated_account.transfer_received` y `dedicated_account.transfer_returned`). Como no hay un endpoint para listar las transferencias, guardalas por su `id` (`dat_…`), que es la clave para deduplicarlas. Los elegís en el grupo «Cuentas dedicadas» de Developers › Webhooks.
 - Los de [Raya PSP](#raya-psp) traen el `PspCustomer`, la `PspTransfer` o el `PspDocumentRequest`: `psp.customer.activated`, `psp.customer.updated`, `psp.customer.failed`, `psp.customer.rejected`, `psp.customer.blocked`, `psp.customer.unblocked`, `psp.customer.closed`, `psp.transfer.received`, `psp.transfer.sent`, `psp.transfer.failed`, `psp.document_request.created` y `psp.document_request.closed`. Los elegís en el grupo «Raya PSP» de Developers › Webhooks, que aparece cuando tu cuenta tiene Raya PSP aprobado.
 - Los del [Facturador](#facturador) traen la `Invoice` como quedó: `invoice.issued`, `invoice.rejected` e `invoice.failed`. Los elegís en el grupo «Facturador» de Developers › Webhooks, que aparece cuando tu cuenta tiene el Facturador.
 - «Enviar evento de prueba» (en Developers › Webhooks) manda un `webhook.test`: respondé `2xx` e ignoralo.
 - `event.livemode` es `true` en tu cuenta real y `false` en un [sandbox](#sandbox). Un evento emitido antes de que existiera el campo no lo trae si se reenvía (es `undefined`): tratalo como `true`.
 - La firma tolera 5 minutos de diferencia con tu reloj (`tolerance = 300`, en segundos). Mientras rotás el secreto llegan dos firmas: alcanza con que coincida una.
-- Con `client.constructEvent(…)` el evento queda ligado a ese cliente: `event.data.object.refund()` (o `.cancel()`, en una verificación, o `.block()`, en un cliente de Raya PSP) usa su clave.
+- Con `client.constructEvent(…)` el evento queda ligado a ese cliente: `event.data.object.refund()` (o `.cancel()`, en una verificación, `.block()`, en un cliente de Raya PSP, o `.close()`, en una cuenta dedicada) usa su clave.
 
 ## Sandbox
 
@@ -1011,15 +1147,15 @@ console.log(balance.available);
 
 En el estilo global es `Payment.simulateTransfer(paymentId, params?)`, con `config.apiKey` en la clave secreta de prueba. En TypeScript devuelve `Payment | ConnectOrder`: si necesitás uno de los dos, usá `instanceof`.
 
-- **Nunca transfieras plata a un pago de prueba.** Su `bank_transfer.cvu` empieza con `00000002` y su alias es `sandbox.no.transferir`: no son de una cuenta real, y todos los pagos que creás con la clave de prueba muestran los mismos (las órdenes de Raya Connect, el CVU de su usuario de prueba). `checkout_url` es la misma página de pago que en tu cuenta real, en `https://raya.cash/sandbox/pay/<id>`, con un botón «Simular transferencia» (por el monto exacto) que puede tocar cualquiera que tenga el link. Un pago de prueba vence a las 24 horas.
-- **`simulateTransfer` hace lo que en tu cuenta real hace la transferencia de quien paga.** Sin `amount`, simula el monto exacto y el pago queda `succeeded`. Con un `amount` menor queda `failed`, con `failure_code` en `amount_mismatch` (en tu cuenta real, un pago de menos se devuelve solo; acá no); igual o mayor, `succeeded`, con lo simulado en `amount_received`. `amount` acepta lo mismo que en `payments.create` (ver [Montos](#montos)).
+- **Nunca transfieras plata a un pago de prueba.** Su `bank_transfer.cvu` empieza con `00000002` y su alias es `sandbox.no.transferir`: no son de una cuenta real, y todos los pagos que creás con la clave de prueba muestran los mismos (las órdenes de Raya Connect, el CVU de su usuario de prueba). `checkout_url` es la misma página de pago que en tu cuenta real, en `https://raya.cash/sandbox/pay/<id>`, con un botón «Simular transferencia» (por el monto exacto; en un pago de monto abierto, te pide el monto) que puede tocar cualquiera que tenga el link. Un pago de prueba vence a los 60 minutos.
+- **`simulateTransfer` hace lo que en tu cuenta real hace la transferencia de quien paga.** Sin `amount`, simula el monto exacto y el pago queda `succeeded`. Con un `amount` menor queda `failed`, con `failure_code` en `amount_mismatch` (en tu cuenta real, un pago de menos se devuelve solo; acá no); igual o mayor, `succeeded`, con lo simulado en `amount_received`. `amount` acepta lo mismo que en `payments.create` (ver [Montos](#montos)). En un pago de [monto abierto](#monto-abierto), `amount` es obligatorio (sin él, `InvalidRequestError` con `code === "PARAMETER_MISSING"`) y cualquier monto lo deja `succeeded`, con `amount` y `amount_received` en lo simulado.
 - Va solo con la clave secreta de prueba: con tu clave real da `PermissionDeniedError` con `code === "SANDBOX_ONLY"`. Un pago que ya no está `pending` (ya simulado, reembolsado o vencido) da `ConflictError` con `code === "PAYMENT_NOT_PENDING"` y el estado en `error.data.status`; uno que no es del sandbox, `NotFoundError` con `code === "PAYMENT_NOT_FOUND"`.
 - No lleva `Idempotency-Key` ni acepta `idempotencyKey`: un pago se simula una sola vez. Si un corte de red deja sin respuesta un intento que sí llegó, el SDK reintenta y el reintento da `PAYMENT_NOT_PENDING`: consultá el pago con `payments.retrieve` (una orden de Raya Connect, con `connected.connect.orders.retrieve` y el access_token de prueba).
 - **Saldo y reembolsos.** `balance.retrieve()` devuelve el saldo de prueba, que sube al simular, por lo recibido y sin plazo de liquidación. `payments.refund` devuelve un pago de prueba al instante, hasta 30 días después de pagado, y lo descuenta del saldo de prueba.
 - **Webhooks.** Los destinos que creás adentro del sandbox (hasta 3) reciben sus `payment.*` y `connect.order.*` con `event.livemode` en `false` (en tu cuenta real, `true`), con hasta 3 intentos automáticos por entrega. La firma y el resto son iguales: tu endpoint se prueba con eventos de verdad. Creá el destino antes de simular: cada destino recibe solo los eventos que ocurren después de crearlo, así que los de un pago que simulaste antes no le llegan ni se pueden reenviar. Para probar en tu máquina sin publicar una URL, usá rayacash-cli (necesita Node.js 22 o más nuevo): copiá a `RAYA_WEBHOOK_SECRET` el secreto de tu máquina que muestra `npx rayacash-cli listen --print-secret` y abrí la escucha con `npx rayacash-cli listen --forward-to localhost:3000/webhooks/raya` (toma la clave secreta de prueba de la variable `RAYA_SECRET_KEY` de esa terminal, no de tu `.env`, o de `npx rayacash-cli login`): le reenvía a tu servidor los eventos del sandbox que ocurren con la escucha abierta, firmados con ese secreto.
 - **Raya Connect con usuarios de prueba.** Adentro del sandbox creás tu app en Developers › Apps (su `client_secret` es `raya_cs_test_…`) y hasta 20 usuarios de prueba en «Usuarios de prueba», cada uno con su email, su contraseña y su comercio de prueba. Tu link de autorización les pide ese email y esa contraseña; `oauth.token`, con el `client_secret` de prueba, devuelve un access_token de prueba (`raya_at_test_…`), y con él `users.retrieve` y `connect.orders.*` andan igual que en tu cuenta real. Para simular una orden, pasale su `id` a `testHelpers.payments.simulateTransfer` con la clave secreta de prueba del sandbox (no con el access_token): devuelve el `ConnectOrder`, ligado al cliente de esa clave. Para consultarlo o reembolsarlo, usá el cliente del access_token (`connected.connect.orders.retrieve` o `connected.connect.orders.refund`): su `refund()` iría con la clave secreta y daría `AuthenticationError` con `code === "ACCESS_TOKEN_INVALID"`. Al acreditarse, el usuario de prueba recibe lo cobrado menos `fee` y tu saldo de prueba, `fee`.
 - **Merchants.** `client.payments.merchants` funciona con la clave secreta de prueba, con las mismas reglas y un tope de altas por día. Crear un merchant o cambiar su descriptor es al instante, porque en el sandbox no lo verificamos: nunca da `DESCRIPTOR_REJECTED` ni `BANK_UNAVAILABLE`. Un pago con `merchant` muestra el mismo CVU de prueba que los demás, y nosotros nunca desactivamos un merchant de prueba.
-- **Todavía no está disponible en el sandbox:** las transferencias (`transfers.*`), los payouts (`connect.payouts.*`), Identidad (`identity.verifications.*`), Raya PSP (`psp.*`) y el Facturador (`invoices.*`) responden `PermissionDeniedError` con `code === "SANDBOX_NOT_SUPPORTED"`, y Raya.js todavía no acepta la clave pública de prueba.
+- **Todavía no está disponible en el sandbox:** las transferencias (`transfers.*`), los payouts (`connect.payouts.*`), las cuentas dedicadas (`dedicatedAccounts.*`), Identidad (`identity.verifications.*`), Raya PSP (`psp.*`) y el Facturador (`invoices.*`) responden `PermissionDeniedError` con `code === "SANDBOX_NOT_SUPPORTED"`, y Raya.js todavía no acepta la clave pública de prueba.
 - **Para pasar a producción,** usá tu clave secreta real (`raya_sk_live_…`) y sacá `testHelpers` de tu código: con la clave real da `SANDBOX_ONLY`. Nada del sandbox pasa a tu cuenta real: configurá tu negocio, creá tu clave secreta y volvé a crear tus destinos de webhook y tus apps (en `RAYA_WEBHOOK_SECRET`, el secreto del destino de tu cuenta real). Creá de nuevo tus merchants con tu clave real: los `mch_…` del sandbox no existen en tu cuenta real (`NotFoundError` con `code === "MERCHANT_NOT_FOUND"`). En tu cuenta real, cada pago tiene su CVU y su alias exclusivos, lo cobrado se suma a tu saldo cuando se liquida y un reembolso puede fallar si no te alcanza el saldo (`INSUFFICIENT_BALANCE`).
 
 ## Tests de tu integración
@@ -1069,7 +1205,7 @@ const dispatcher = new ProxyAgent("http://proxy.interno:3128");
 const client = new RayaClient({ fetch: (url, init) => fetch(url, { ...init, dispatcher }) });
 ```
 
-- **`appInfo`:** identifica tu plugin en el `User-Agent` (`rayacash-node/1.5.1 … mi-plugin/1.2.0`), que ves en [Developers › Logs](https://raya.cash/dashboard/developers/logs). En el estilo global: `setAppInfo("mi-plugin", { version: "1.2.0" })`.
+- **`appInfo`:** identifica tu plugin en el `User-Agent` (`rayacash-node/1.6.0 … mi-plugin/1.2.0`), que ves en [Developers › Logs](https://raya.cash/dashboard/developers/logs). En el estilo global: `setAppInfo("mi-plugin", { version: "1.2.0" })`.
 - **Logging:** con `RAYA_LOG=info` (o `config.log = "info"`) ves en stderr cada request, su status, su `request_id` y los reintentos; con `debug`, también la query y la idempotency key. Nunca logueamos la clave ni los bodies.
 - **Endpoints nuevos:** si la API suma un endpoint antes que el SDK, usá `client.rawRequest("get", "/v1/…", { params, body })`: tiene la misma autenticación, reintentos y errores. La query va en `params`, nunca en la ruta.
 - **Estilo global:** `config.apiBase`, `config.timeout`, `config.maxNetworkRetries`, `config.fetch`, `config.log` y `setAppInfo()`.
@@ -1079,13 +1215,14 @@ const client = new RayaClient({ fetch: (url, init) => fetch(url, { ...init, disp
 - **La clave secreta va solo en tu servidor**, leída de una variable de entorno. Nunca en el navegador, en una app mobile ni en el repositorio. Para cobrar desde el navegador está [Raya.js](https://raya.cash/raya-js), con la clave pública; para verificar identidades, Identity.js (`npm install rayacash-identity`), sin ninguna clave.
 - El SDK rechaza la clave pública (`raya_pk_…`) sin mandar nada, nunca la muestra completa (`console.log(client)` y `JSON.stringify(client)` la enmascaran) y nunca sigue redirects.
 - Si la clave se filtró, rotala en Developers › API Keys con vencimiento «Ahora»: la anterior deja de funcionar al instante.
-- Podés **restringir** la clave secreta, al crearla o al rotarla en Developers › API Keys: que solo funcione desde las IPs de tus servidores (IPv4 e IPv6, sueltas o en rangos; si tu servidor tiene IPv6, cargá también esa) y que solo transfiera a cuentas del mismo titular. Desde otra IP, cualquier llamada da `PermissionDeniedError` con `code === "API_KEY_IP_NOT_ALLOWED"` (la IP que vimos, en `error.data.ip`; `error.data` es `null` si no pudimos determinarla); una transferencia o un payout a otro titular, `PermissionDeniedError` con `code === "API_KEY_DESTINATION_NOT_ALLOWED"`. Las claves de prueba nunca son restringidas. No cargues la IP de una VPN ni de un servicio que la comparte con otros usuarios (por ejemplo, WARP o Zero Trust de Cloudflare sin una IP de salida dedicada): si la clave se filtra, cualquiera que salga por esa IP podría usarla. Ver [Claves restringidas](https://raya.cash/api/authentication/restricted-keys).
+- Podés **restringir** la clave secreta, al crearla o al rotarla en Developers › API Keys: que solo funcione desde las IPs de tus servidores (IPv4 e IPv6, sueltas o en rangos; si tu servidor tiene IPv6, cargá también esa) y que solo transfiera a cuentas del mismo titular. Desde otra IP, cualquier llamada da `PermissionDeniedError` con `code === "API_KEY_IP_NOT_ALLOWED"` (la IP que vimos, en `error.data.ip`; `error.data` es `null` si no pudimos determinarla); una transferencia o un payout a otro titular, `PermissionDeniedError` con `code === "API_KEY_DESTINATION_NOT_ALLOWED"`. Aparte de la clave, Raya puede configurar tu cuenta para que solo transfiera a cuentas del mismo titular: ahí una transferencia o un payout a otro titular da `PermissionDeniedError` con `code === "ACCOUNT_DESTINATION_NOT_ALLOWED"`, con cualquier clave (rotarla no lo cambia). Las claves de prueba nunca son restringidas. No cargues la IP de una VPN ni de un servicio que la comparte con otros usuarios (por ejemplo, WARP o Zero Trust de Cloudflare sin una IP de salida dedicada): si la clave se filtra, cualquiera que salga por esa IP podría usarla. Ver [Claves restringidas](https://raya.cash/api/authentication/restricted-keys).
 - Las requests que hacés con la clave secreta quedan 30 días en [Developers › Logs](https://raya.cash/dashboard/developers/logs).
 - El access_token de una cuenta conectada (`raya_at_live_…`) y el `client_secret` de tu app (`raya_cs_live_…`) son secretos como la clave: solo en tu servidor, el token junto al `user_id`. `console.log(token)` lo enmascara; `JSON.stringify(token)` lo da entero, para guardarlo. Las credenciales de prueba de un [sandbox](#sandbox) (`raya_sk_test_…`, `raya_at_test_…` y `raya_cs_test_…`) también son secretas, y `console.log` enmascara la clave y el access_token de prueba con su prefijo, como los reales.
 - `person` y las imágenes de una verificación de Identidad son datos personales: no los escribas en logs (`console.log(verification)` los muestra) y guardá solo lo que necesitás. Los eventos nunca traen `person`.
 - El CUIL, el nombre y las fotos del DNI de tus clientes de Raya PSP también son datos personales: mandalos solo con su consentimiento, no los escribas en logs y, si mandás fotos, que sus URLs venzan pronto.
 - El DNI de las facturas del Facturador también es un dato personal: no lo escribas en logs (`console.log(invoice)` lo muestra) ni lo pongas en `metadata`.
 - El CUIT o CUIL (`tax_id`) y el nombre de un merchant también pueden ser datos personales, si es una persona humana: no los escribas en logs (`console.log(merchant)` los muestra). Las respuestas que los traen quedan 30 días en Developers › Logs, como todas.
+- El `payer` de las transferencias a una [cuenta dedicada](#cuentas-dedicadas) (el nombre, el CUIT o CUIL y la cuenta de quien transfirió) también son datos personales: no los escribas en logs (`console.log(event)` los muestra).
 
 ## Versionado y compatibilidad
 

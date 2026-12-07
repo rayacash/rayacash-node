@@ -10,6 +10,7 @@ import {
   ConnectOrder,
   ConnectPayout,
   config,
+  DedicatedAccount,
   IdentityVerification,
   IdentityVerificationFiles,
   Invoice,
@@ -33,6 +34,11 @@ import {
   BALANCE,
   CLIENT_ID,
   CLIENT_SECRET,
+  DEDICATED_ACCOUNT_ACTIVE,
+  DEDICATED_ACCOUNT_CLOSED,
+  DEDICATED_ACCOUNT_CVU,
+  DEDICATED_ACCOUNT_SINGLE_USE_ACTIVE,
+  EVENT_DEDICATED_ACCOUNT_CREATED,
   EVENT_INVOICE_ISSUED,
   EVENT_ORDER_SUCCEEDED,
   EVENT_PAYMENT_SUCCEEDED,
@@ -57,6 +63,7 @@ import {
   ORDER_REFUNDED,
   ORDER_SUCCEEDED,
   PAYMENT_ID,
+  PAYMENT_OPEN_PENDING,
   PAYMENT_PENDING,
   PAYMENT_REFUNDED,
   PAYMENT_SUCCEEDED,
@@ -146,6 +153,19 @@ test("cada endpoint", async () => {
   assert.equal((await Payment.refund(PAYMENT_ID, { idempotencyKey: "r-1" })).status, "refunded");
   assert.equal(api.last.url.pathname, `/v1/payments/${PAYMENT_ID}/refund`);
   assert.equal(api.last.headers.get("idempotency-key"), "r-1");
+});
+
+test("Payment.create sin amount: un pago de monto abierto", async () => {
+  const api = globalAPI();
+  api.add(201, PAYMENT_OPEN_PENDING);
+  const payment = await Payment.create({}, { idempotencyKey: "donacion-731-pago" });
+  assert.equal(api.last.body, "{}");
+  assert.equal(api.last.headers.get("idempotency-key"), "donacion-731-pago");
+  assert.equal(payment.constructor, Payment);
+  assert.equal(payment.amount, null);
+  api.add(201, PAYMENT_OPEN_PENDING);
+  await Payment.create({ amount: null, external_reference: "donacion-731" });
+  assert.deepEqual(api.lastJson(), { external_reference: "donacion-731" });
 });
 
 test("payment.refund() desde la instancia", async () => {
@@ -974,6 +994,162 @@ test("Merchant lee RAYA_SECRET_KEY, la apiKey de la llamada pisa la global y, si
   delete process.env.RAYA_SECRET_KEY;
   config.apiKey = null;
   const error = await rejection(Merchant.deactivate(MERCHANT_ID));
+  assert.ok(error instanceof AuthenticationError);
+  assert.equal(error.code, "API_KEY_MISSING");
+  assert.equal(api.requests.length, 2);
+});
+
+// --- Cuentas dedicadas ------------------------------------------------------------------------
+
+test("Cuentas dedicadas: DedicatedAccount.create, retrieve y close, con la clave secreta", async () => {
+  const api = globalAPI();
+  api.add(201, DEDICATED_ACCOUNT_ACTIVE);
+  const account = await DedicatedAccount.create(
+    { amount: 45000, external_reference: "cliente-8812" },
+    { idempotencyKey: "alta-1" },
+  );
+  assert.equal(account.constructor, DedicatedAccount);
+  assert.equal(account.lastResponse?.httpStatus, 201);
+  assert.deepEqual([api.last.method, api.last.url.pathname], ["POST", "/v1/dedicated_accounts"]);
+  assert.equal(api.last.body, '{"amount":45000,"external_reference":"cliente-8812"}');
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(api.last.headers.get("idempotency-key"), "alta-1");
+
+  // Sin parámetros también: la cuenta acepta cualquier monto y el body es {}.
+  api.add(201, DEDICATED_ACCOUNT_ACTIVE);
+  await DedicatedAccount.create();
+  assert.equal(api.last.body, "{}");
+  assert.ok(api.last.headers.get("idempotency-key")); // generada para esa llamada
+
+  api.add(200, DEDICATED_ACCOUNT_ACTIVE);
+  assert.equal(
+    (await DedicatedAccount.retrieve(DEDICATED_ACCOUNT_CVU)).alias,
+    "cliente_ejemplo_8812",
+  );
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.headers.get("idempotency-key")],
+    ["GET", `/v1/dedicated_accounts/${DEDICATED_ACCOUNT_CVU}`, null],
+  );
+
+  api.add(200, DEDICATED_ACCOUNT_CLOSED);
+  const closed = await DedicatedAccount.close(DEDICATED_ACCOUNT_CVU, {
+    idempotencyKey: "cierre-1",
+  });
+  assert.deepEqual([closed.status, closed.closed_by], ["closed", "account"]);
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.body],
+    ["POST", `/v1/dedicated_accounts/${DEDICATED_ACCOUNT_CVU}/close`, undefined],
+  );
+  assert.equal(api.last.headers.get("idempotency-key"), "cierre-1");
+  assert.equal(api.requests.length, 4);
+});
+
+test("Cuentas dedicadas: DedicatedAccount.create de un solo uso, con single_use en el orden de la API", async () => {
+  const api = globalAPI();
+  api.add(201, DEDICATED_ACCOUNT_SINGLE_USE_ACTIVE);
+  const account = await DedicatedAccount.create(
+    { external_reference: "cliente-9031", single_use: true, amount: 45000 },
+    { idempotencyKey: "alta-un-uso" },
+  );
+  assert.equal(account.constructor, DedicatedAccount);
+  assert.deepEqual([account.single_use, account.status, account.closed_by], [true, "active", null]);
+  assert.equal(
+    api.last.body,
+    '{"amount":45000,"single_use":true,"external_reference":"cliente-9031"}',
+  );
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(api.last.headers.get("idempotency-key"), "alta-un-uso");
+  assert.equal(api.requests.length, 1);
+});
+
+test("account.close() desde la instancia devuelve una cuenta nueva", async () => {
+  const api = globalAPI();
+  api.add(200, DEDICATED_ACCOUNT_ACTIVE);
+  const account = await DedicatedAccount.retrieve(DEDICATED_ACCOUNT_CVU);
+  api.add(200, DEDICATED_ACCOUNT_CLOSED);
+  const closed = await account.close();
+  assert.equal(closed.constructor, DedicatedAccount);
+  assert.equal(closed.status, "closed");
+  assert.equal(account.status, "active"); // no muta el original
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.body],
+    ["POST", `/v1/dedicated_accounts/${DEDICATED_ACCOUNT_CVU}/close`, undefined],
+  );
+  assert.ok(api.last.headers.get("idempotency-key")); // generada para esta llamada
+  // close es de la clase: ni el JSON ni el spread lo traen.
+  assert.equal(Object.hasOwn(account, "close"), false);
+});
+
+test("account.close() usa el cliente del que vino", async () => {
+  const globalApi = globalAPI();
+  const otherApi = new MockAPI();
+  const client = otherApi.client(OTHER_KEY);
+  otherApi.add(201, DEDICATED_ACCOUNT_ACTIVE);
+  const account = await client.dedicatedAccounts.create({ amount: 45000 });
+  otherApi.add(200, DEDICATED_ACCOUNT_CLOSED);
+  await account.close({ idempotencyKey: "cierre-2" });
+  assert.equal(otherApi.last.url.pathname, `/v1/dedicated_accounts/${DEDICATED_ACCOUNT_CVU}/close`);
+  assert.equal(otherApi.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  assert.equal(otherApi.last.headers.get("idempotency-key"), "cierre-2");
+  assert.deepEqual(globalApi.requests, []);
+});
+
+test("los eventos dedicated_account.* de Webhook.constructEvent usan el estilo global", async () => {
+  const api = globalAPI();
+  const body = JSON.stringify(EVENT_DEDICATED_ACCOUNT_CREATED);
+  const header = WebhookSignature.generateHeader(body, WEBHOOK_SECRET);
+  const account = Webhook.constructEvent(body, header, WEBHOOK_SECRET).data.object;
+  assert.ok(account instanceof DedicatedAccount);
+  assert.equal(account.lastResponse, null);
+  api.add(200, DEDICATED_ACCOUNT_CLOSED);
+  await account.close({ idempotencyKey: "cierre-3" });
+  assert.equal(api.last.url.pathname, `/v1/dedicated_accounts/${DEDICATED_ACCOUNT_CVU}/close`);
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(api.last.headers.get("idempotency-key"), "cierre-3");
+});
+
+test("con client.constructEvent, account.close() usa la clave de ese cliente", async () => {
+  const globalApi = globalAPI();
+  const otherApi = new MockAPI();
+  const body = JSON.stringify(EVENT_DEDICATED_ACCOUNT_CREATED);
+  const header = WebhookSignature.generateHeader(body, WEBHOOK_SECRET);
+  const event = otherApi.client(OTHER_KEY).constructEvent(body, header, WEBHOOK_SECRET);
+  const account = event.data.object;
+  assert.ok(account instanceof DedicatedAccount);
+  otherApi.add(200, DEDICATED_ACCOUNT_CLOSED);
+  await account.close();
+  assert.equal(otherApi.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  assert.deepEqual(globalApi.requests, []);
+});
+
+test("account.close() necesita un cvu", async () => {
+  const api = globalAPI();
+  for (const values of [
+    { object: "dedicated_account" },
+    { object: "dedicated_account", cvu: "" },
+  ]) {
+    const account = DedicatedAccount.constructFrom(values);
+    const error = await rejection(account.close());
+    assert.ok(error instanceof RangeError);
+    assert.equal(error.message, "Esta DedicatedAccount no tiene cvu: no se puede cerrar.");
+  }
+  assert.deepEqual(api.requests, []);
+});
+
+test("DedicatedAccount lee RAYA_SECRET_KEY, la apiKey de la llamada pisa la global y, sin clave, no manda nada", async () => {
+  const api = new MockAPI();
+  config.fetch = api.fetch;
+  process.env.RAYA_SECRET_KEY = OTHER_KEY;
+  api.add(200, DEDICATED_ACCOUNT_ACTIVE);
+  await DedicatedAccount.retrieve(DEDICATED_ACCOUNT_CVU);
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  config.apiKey = TEST_KEY;
+  api.add(200, DEDICATED_ACCOUNT_CLOSED);
+  await DedicatedAccount.close(DEDICATED_ACCOUNT_CVU, { apiKey: OTHER_KEY });
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  delete process.env.RAYA_SECRET_KEY;
+  config.apiKey = null;
+  const error = await rejection(DedicatedAccount.create({ amount: 45000 }));
   assert.ok(error instanceof AuthenticationError);
   assert.equal(error.code, "API_KEY_MISSING");
   assert.equal(api.requests.length, 2);
