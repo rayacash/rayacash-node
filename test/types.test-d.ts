@@ -244,14 +244,16 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   // Cuentas dedicadas (1.6.0): con tu clave secreta, solo en tu cuenta real. Todo es opcional al
   // crear y la cuenta se identifica por su cvu (un string).
   check(client.dedicatedAccounts).is<DedicatedAccountService>();
-  check<DedicatedAccountCreateParams["alias"]>().is<string | null | undefined>();
+  // Los 5 parámetros de la API, sin alias: lo generamos nosotros (1.6.1).
+  check<keyof DedicatedAccountCreateParams>().is<
+    "amount" | "single_use" | "description" | "external_reference" | "metadata"
+  >();
   check<DedicatedAccountCreateParams["amount"]>().is<Amount | null | undefined>();
   check<DedicatedAccountCreateParams["single_use"]>().is<boolean | null | undefined>();
   check<DedicatedAccountCreateParams["description"]>().is<string | null | undefined>();
   check<DedicatedAccountCreateParams["external_reference"]>().is<string | null | undefined>();
   check<DedicatedAccountCreateParams["metadata"]>().is<Record<string, string> | null | undefined>();
   const dedicatedParams: DedicatedAccountCreateParams = {
-    alias: "cliente.8812",
     amount: "45000.50",
     single_use: true,
     description: "Cuenta del cliente 8812",
@@ -285,7 +287,7 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   check(await client.dedicatedAccounts.create()).is<DedicatedAccount>();
   check(await client.dedicatedAccounts.create({})).is<DedicatedAccount>();
   check(
-    await client.dedicatedAccounts.create({ amount: null, alias: null }),
+    await client.dedicatedAccounts.create({ amount: null, metadata: null }),
   ).is<DedicatedAccount>();
   check(
     await client.dedicatedAccounts.create({ amount: 45000, single_use: true }),
@@ -1074,8 +1076,10 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   await client.dedicatedAccounts.create({ status: "active" });
   // @ts-expect-error: metadata es de string a string.
   await client.dedicatedAccounts.create({ metadata: { cliente_id: 8812 } });
-  // @ts-expect-error: alias es un string.
-  await client.dedicatedAccounts.create({ alias: 881234 });
+  // @ts-expect-error: el alias no se elige: lo generamos nosotros (1.6.1).
+  await client.dedicatedAccounts.create({ amount: 45000, alias: "cliente.8812" });
+  // @ts-expect-error: tampoco en null.
+  await client.dedicatedAccounts.create({ alias: null });
   // @ts-expect-error: single_use es true o false, no un string.
   await client.dedicatedAccounts.create({ single_use: "true" });
   // @ts-expect-error: single_use es true o false, no un número.
@@ -1254,6 +1258,8 @@ export async function globalStyle(): Promise<void> {
   await GlobalDedicatedAccount.close();
   // @ts-expect-error: tampoco en el estilo global: los GET no llevan idempotencyKey.
   await GlobalDedicatedAccount.retrieve(dedicated.cvu, { idempotencyKey: "k" });
+  // @ts-expect-error: tampoco en el estilo global: el alias no se elige.
+  await GlobalDedicatedAccount.create({ amount: 45000, alias: "cliente.8812" });
 }
 
 // Los nombres de la 1.1.0, deprecados hasta la 2.0.0: el código escrito para la 1.1.0 tiene que

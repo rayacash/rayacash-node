@@ -1062,6 +1062,18 @@ test("Cuentas dedicadas: DedicatedAccount.create de un solo uso, con single_use 
   assert.equal(api.requests.length, 1);
 });
 
+test("Cuentas dedicadas: DedicatedAccount.create con alias falla sin mandar nada (lo generamos nosotros)", async () => {
+  const api = globalAPI();
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const untyped = DedicatedAccount as any;
+  for (const alias of ["cliente.8812", null]) {
+    const error = await rejection(untyped.create({ amount: 45000, alias }));
+    assert.ok(error instanceof TypeError);
+    assert.match(error.message, /^dedicatedAccounts\.create no acepta "alias": /);
+  }
+  assert.deepEqual(api.requests, []);
+});
+
 test("account.close() desde la instancia devuelve una cuenta nueva", async () => {
   const api = globalAPI();
   api.add(200, DEDICATED_ACCOUNT_ACTIVE);
