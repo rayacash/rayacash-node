@@ -22,7 +22,7 @@ import { isolate } from "./helpers.ts";
 
 isolate();
 
-// Los 70 códigos del contrato (api.md › Códigos de error), en el orden de
+// Los 69 códigos del contrato (api.md › Códigos de error), en el orden de
 // publicapi/tests_catalog.py de la API, con los 3 del sandbox: SANDBOX_NOT_SUPPORTED (una
 // credencial de prueba en un endpoint que todavía no está disponible en el sandbox, como Identidad,
 // Raya PSP o el Facturador) y SANDBOX_ONLY (una credencial real en /v1/test/*), después de
@@ -44,10 +44,11 @@ isolate();
 // titular desde una cuenta que solo puede transferir al mismo titular, con cualquier clave),
 // PAYOUTS_NOT_ACTIVATED (crear un payout sin los payouts activados en la cuenta) y
 // TRANSFERS_NOT_ENABLED (crear una transferencia sin las transferencias por API habilitadas en la
-// cuenta: vienen deshabilitadas y las habilita Raya). Los 2 de las cuentas dedicadas cierran su
-// bloque de HTTP, después de los de los merchants: DEDICATED_ACCOUNT_NOT_FOUND (404) después de
-// MERCHANT_NOT_FOUND y ALIAS_UNAVAILABLE (422, el alias pedido no está disponible) después de
-// DESCRIPTOR_REJECTED.
+// cuenta: vienen deshabilitadas y las habilita Raya). El de las cuentas dedicadas,
+// DEDICATED_ACCOUNT_NOT_FOUND (404), cierra su bloque de HTTP, después de MERCHANT_NOT_FOUND.
+// ALIAS_UNAVAILABLE (422, el alias pedido no estaba disponible), que iba después de
+// DESCRIPTOR_REJECTED, salió del contrato con la 1.6.1: el alias de una cuenta dedicada ya no se
+// elige.
 const CATALOG: Array<[string, number, typeof RayaError]> = [
   ["INVALID_JSON", 400, InvalidRequestError],
   ["PARAMETER_MISSING", 400, InvalidRequestError],
@@ -112,7 +113,6 @@ const CATALOG: Array<[string, number, typeof RayaError]> = [
   ["CUSTOMER_DATA_MISMATCH", 422, UnprocessableEntityError],
   ["TAX_ID_NOT_REGISTERED", 422, UnprocessableEntityError],
   ["DESCRIPTOR_REJECTED", 422, UnprocessableEntityError],
-  ["ALIAS_UNAVAILABLE", 422, UnprocessableEntityError],
   ["RATE_LIMITED", 429, RateLimitError],
   ["INTERNAL_ERROR", 500, APIError],
   ["BANK_UNAVAILABLE", 503, APIError],
@@ -135,9 +135,9 @@ function makeError(
   });
 }
 
-test("el catálogo tiene los 70 códigos", () => {
-  assert.equal(CATALOG.length, 70);
-  assert.equal(new Set(CATALOG.map(([code]) => code)).size, 70);
+test("el catálogo tiene los 69 códigos", () => {
+  assert.equal(CATALOG.length, 69);
+  assert.equal(new Set(CATALOG.map(([code]) => code)).size, 69);
 });
 
 // Un código nuevo se suma en la posición de publicapi/tests_catalog.py: los tramos que más se
@@ -455,13 +455,16 @@ test("los 3 de los merchants están en el catálogo, en el lugar de la API", () 
     codes.indexOf("CUSTOMER_STATUS_CONFLICT") + 1,
   );
   assert.equal(codes.indexOf("DESCRIPTOR_REJECTED"), codes.indexOf("TAX_ID_NOT_REGISTERED") + 1);
-  // MERCHANT_STATUS_CONFLICT cierra su bloque: el siguiente ya es de otro HTTP. MERCHANT_NOT_FOUND
-  // y DESCRIPTOR_REJECTED lo cerraban hasta la 1.5.1: desde la 1.6.0 los siguen los de las cuentas
-  // dedicadas, que cierran los suyos (ver abajo).
-  const index = codes.indexOf("MERCHANT_STATUS_CONFLICT");
-  assert.notEqual(CATALOG[index + 1]?.[1], CATALOG[index]?.[1]);
+  // MERCHANT_STATUS_CONFLICT y DESCRIPTOR_REJECTED cierran su bloque: el siguiente ya es de otro
+  // HTTP. MERCHANT_NOT_FOUND lo cerraba hasta la 1.5.1: desde la 1.6.0 lo sigue el de las cuentas
+  // dedicadas (ver abajo). DESCRIPTOR_REJECTED lo cerraba hasta la 1.5.1 y otra vez desde la 1.6.1,
+  // cuando salió ALIAS_UNAVAILABLE.
+  for (const code of ["MERCHANT_STATUS_CONFLICT", "DESCRIPTOR_REJECTED"]) {
+    const index = codes.indexOf(code);
+    assert.notEqual(CATALOG[index + 1]?.[1], CATALOG[index]?.[1], code);
+  }
   assert.equal(codes[codes.indexOf("MERCHANT_NOT_FOUND") + 1], "DEDICATED_ACCOUNT_NOT_FOUND");
-  assert.equal(codes[codes.indexOf("DESCRIPTOR_REJECTED") + 1], "ALIAS_UNAVAILABLE");
+  assert.equal(codes[codes.indexOf("DESCRIPTOR_REJECTED") + 1], "RATE_LIMITED");
 });
 
 for (const [code, status, ErrorType, message, data] of MERCHANT_ERRORS) {
@@ -498,60 +501,58 @@ test("BANK_UNAVAILABLE de un merchant trae retryAfter en 120: el SDK no lo reint
   assert.equal(error.idempotencyKey, "key-merchant");
 });
 
-// Los 2 de las cuentas dedicadas, con el mensaje textual de la API y la data que manda cada uno:
-// DEDICATED_ACCOUNT_NOT_FOUND trae data null (un CVU que no es de una cuenta dedicada tuya, también
-// uno mal formado) y ALIAS_UNAVAILABLE (el alias que pediste no está disponible), data.field en
-// alias.
-const DEDICATED_ACCOUNT_ERRORS: Array<
-  [string, number, typeof RayaError, string, Record<string, unknown> | null]
-> = [
-  ["DEDICATED_ACCOUNT_NOT_FOUND", 404, NotFoundError, "No encontramos esa cuenta dedicada.", null],
-  [
-    "ALIAS_UNAVAILABLE",
-    422,
-    UnprocessableEntityError,
-    "Ese alias no está disponible. Probá con otro.",
-    { field: "alias" },
-  ],
-];
+// El de las cuentas dedicadas, con el mensaje textual de la API: DEDICATED_ACCOUNT_NOT_FOUND trae
+// data null (un CVU que no es de una cuenta dedicada tuya, también uno mal formado).
+// ALIAS_UNAVAILABLE (422, el alias que pediste no estaba disponible) salió del contrato con la
+// 1.6.1: el alias ya no se elige.
+const DEDICATED_ACCOUNT_NOT_FOUND_MESSAGE = "No encontramos esa cuenta dedicada.";
 
-test("los 2 de las cuentas dedicadas cierran su bloque de HTTP, después de los de los merchants", () => {
-  for (const [code, status, ErrorType] of DEDICATED_ACCOUNT_ERRORS) {
-    assert.ok(
-      CATALOG.some(([c, s, t]) => c === code && s === status && t === ErrorType),
-      code,
-    );
-  }
+test("el de las cuentas dedicadas cierra el bloque 404, y ALIAS_UNAVAILABLE ya no está en el catálogo", () => {
+  assert.ok(
+    CATALOG.some(
+      ([c, s, t]) => c === "DEDICATED_ACCOUNT_NOT_FOUND" && s === 404 && t === NotFoundError,
+    ),
+  );
   const codes = CATALOG.map(([code]) => code);
   assert.equal(
     codes.indexOf("DEDICATED_ACCOUNT_NOT_FOUND"),
     codes.indexOf("MERCHANT_NOT_FOUND") + 1,
   );
-  assert.equal(codes.indexOf("ALIAS_UNAVAILABLE"), codes.indexOf("DESCRIPTOR_REJECTED") + 1);
-  // Cada uno cierra su bloque: el siguiente ya es de otro HTTP.
+  // Cierra su bloque: el siguiente ya es de otro HTTP.
   assert.equal(codes[codes.indexOf("DEDICATED_ACCOUNT_NOT_FOUND") + 1], "METHOD_NOT_ALLOWED");
-  assert.equal(codes[codes.indexOf("ALIAS_UNAVAILABLE") + 1], "RATE_LIMITED");
+  // Desde la 1.6.1, sin ALIAS_UNAVAILABLE: DESCRIPTOR_REJECTED vuelve a cerrar el bloque 422.
+  assert.equal(codes.includes("ALIAS_UNAVAILABLE"), false);
+  assert.equal(codes[codes.indexOf("DESCRIPTOR_REJECTED") + 1], "RATE_LIMITED");
+  // El SDK nunca dependió del código: si llegara, la clase seguiría saliendo del HTTP.
+  const error = makeError(422, { error: { code: "ALIAS_UNAVAILABLE", message: "x", data: null } });
+  assert.equal(error.constructor, UnprocessableEntityError);
 });
 
-for (const [code, status, ErrorType, message, data] of DEDICATED_ACCOUNT_ERRORS) {
-  test(`${code}: ${ErrorType.name}, con su mensaje, su data y sin reintentos`, () => {
-    const error = makeError(status, { error: { code, message, data } }, {}, "key-dedicated");
-    assert.equal(error.constructor, ErrorType);
-    assert.equal(error.code, code);
-    assert.equal(error.httpStatus, status);
-    assert.equal(error.message, message);
-    assert.deepEqual(error.data, data);
-    assert.equal(error.idempotencyKey, "key-dedicated");
-    assert.equal(error.retryAfter, null);
-    if (error instanceof InvalidRequestError) {
-      assert.equal(error.param, null); // el 404 no trae data.field
-    } else {
-      assert.equal("param" in error, false); // param es de InvalidRequestError
-    }
-    // Un 404 o un 422 no cambia con otro intento: el SDK no lo reintenta.
-    assert.equal(shouldRetryResponse(error.httpStatus ?? 0, error.code, error.retryAfter), false);
-  });
-}
+test("DEDICATED_ACCOUNT_NOT_FOUND: NotFoundError, con su mensaje, data null y sin reintentos", () => {
+  const error = makeError(
+    404,
+    {
+      error: {
+        code: "DEDICATED_ACCOUNT_NOT_FOUND",
+        message: DEDICATED_ACCOUNT_NOT_FOUND_MESSAGE,
+        data: null,
+      },
+    },
+    {},
+    "key-dedicated",
+  );
+  assert.equal(error.constructor, NotFoundError);
+  assert.ok(error instanceof InvalidRequestError);
+  assert.equal(error.code, "DEDICATED_ACCOUNT_NOT_FOUND");
+  assert.equal(error.httpStatus, 404);
+  assert.equal(error.message, DEDICATED_ACCOUNT_NOT_FOUND_MESSAGE);
+  assert.equal(error.data, null);
+  assert.equal(error.param, null); // el 404 no trae data.field
+  assert.equal(error.idempotencyKey, "key-dedicated");
+  assert.equal(error.retryAfter, null);
+  // Un 404 no cambia con otro intento: el SDK no lo reintenta.
+  assert.equal(shouldRetryResponse(error.httpStatus ?? 0, error.code, error.retryAfter), false);
+});
 
 for (const [code, status, ErrorType] of CATALOG) {
   test(`${code} (${status}) es ${ErrorType.name}`, () => {

@@ -45,8 +45,8 @@ export class DedicatedAccount extends RayaObject {
   declare cvu: string;
   declare object: "dedicated_account";
   /**
-   * El alias del CVU: el que pediste o uno que generamos. `null` solo si no pediste uno y no
-   * pudimos registrarlo: mostrá solo el CVU. No se libera al cerrar la cuenta.
+   * El alias del CVU, que generamos nosotros al crear la cuenta (no se puede elegir). `null` si no
+   * pudimos registrarle uno: mostrá solo el CVU. No se libera al cerrar la cuenta.
    */
   declare alias: string | null;
   /**

@@ -4181,10 +4181,10 @@ const DEDICATED_BODY =
   '"metadata":{"cliente_id":"8812"}}';
 // Los textos de la API: el catálogo (publicapi/errors.py) y los de los parámetros.
 const DEDICATED_NOT_FOUND_MESSAGE = "No encontramos esa cuenta dedicada.";
-const ALIAS_UNAVAILABLE_MESSAGE = "Ese alias no está disponible. Probá con otro.";
-const ALIAS_FORMAT_MESSAGE =
-  "alias tiene que tener de 6 a 20 caracteres: letras sin tildes ni ñ, números, punto o guion, y " +
-  "empezar y terminar con una letra o un número.";
+const DESCRIPTION_INVALID_MESSAGE =
+  "description tiene que ser un texto de hasta 255 caracteres, sin caracteres de control.";
+const EXTERNAL_REFERENCE_INVALID_MESSAGE =
+  "external_reference tiene que ser un texto de una sola línea, de hasta 255 caracteres.";
 const AMOUNT_INVALID_MESSAGE =
   "amount tiene que ser un número con hasta 2 decimales (por ejemplo, 1500 o 1500.5).";
 const SINGLE_USE_INVALID_MESSAGE = "single_use tiene que ser true o false.";
@@ -4199,7 +4199,6 @@ test("dedicatedAccounts.create: 201, el body en el orden del contrato y una Idem
     external_reference: "cliente-8812",
     description: "Cuenta del cliente 8812",
     amount: 45000,
-    alias: "cliente.8812",
   });
   assert.equal(account.constructor, DedicatedAccount);
   assert.equal(account.object, "dedicated_account");
@@ -4217,12 +4216,12 @@ test("dedicatedAccounts.create: 201, el body en el orden del contrato y una Idem
   assert.equal(account.lastResponse?.httpStatus, 201);
   const request = api.last;
   assert.deepEqual([request.method, request.url.href], ["POST", DEDICATED_URL]);
-  // alias, amount, description, external_reference y metadata: el orden de la API, no el de los
+  // amount, description, external_reference y metadata: el orden de la API, no el de los
   // parámetros.
   assert.equal(
     request.body,
-    '{"alias":"cliente.8812","amount":45000,"description":"Cuenta del cliente 8812",' +
-      '"external_reference":"cliente-8812","metadata":{"cliente_id":"8812"}}',
+    '{"amount":45000,"description":"Cuenta del cliente 8812","external_reference":"cliente-8812",' +
+      '"metadata":{"cliente_id":"8812"}}',
   );
   assert.equal(request.headers.get("content-type"), "application/json");
   assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
@@ -4248,8 +4247,9 @@ test("dedicatedAccounts.create manda solo lo que pasás: sin nada, el body es {}
   const api = new MockAPI();
   const accounts = api.client().dedicatedAccounts;
   for (let index = 0; index < 5; index += 1) api.add(201, DEDICATED_ACCOUNT_ANY_AMOUNT);
-  // Todo es opcional: sin amount (o en null), la cuenta acepta cualquier monto; sin alias,
-  // generamos uno. Nunca va sin body: {} con su Content-Type, como payments.create sin amount.
+  // Todo es opcional: sin amount (o en null), la cuenta acepta cualquier monto; el alias lo
+  // generamos siempre nosotros. Nunca va sin body: {} con su Content-Type, como payments.create sin
+  // amount.
   const account = await accounts.create();
   assert.equal(account.amount, null);
   assert.equal(account.alias, null);
@@ -4259,7 +4259,6 @@ test("dedicatedAccounts.create manda solo lo que pasás: sin nada, el body es {}
   assert.equal(api.last.body, "{}");
   await accounts.create(
     {
-      alias: null,
       amount: null,
       single_use: null,
       description: null,
@@ -4272,9 +4271,9 @@ test("dedicatedAccounts.create manda solo lo que pasás: sin nada, el body es {}
   assert.equal(api.last.headers.get("idempotency-key"), "alta-vacia");
   await accounts.create({ external_reference: "cliente-8812" });
   assert.equal(api.last.body, '{"external_reference":"cliente-8812"}');
-  // Un alias o un texto vacío viaja: la API lo toma como ausente.
-  await accounts.create({ alias: "", description: "" });
-  assert.equal(api.last.body, '{"alias":"","description":""}');
+  // Un texto vacío viaja: la API lo toma como ausente.
+  await accounts.create({ external_reference: "", description: "" });
+  assert.equal(api.last.body, '{"description":"","external_reference":""}');
   assert.equal(api.requests.length, 5);
 });
 
@@ -4282,7 +4281,7 @@ test("dedicatedAccounts.create con single_use: va entre amount y description, y 
   const api = new MockAPI();
   const accounts = api.client().dedicatedAccounts;
   api.add(201, DEDICATED_ACCOUNT_SINGLE_USE_ACTIVE);
-  // Los 6 parámetros: el body va en el orden de la API, no en el de los parámetros.
+  // Los 5 parámetros: el body va en el orden de la API, no en el de los parámetros.
   const account = await accounts.create(
     {
       metadata: { cliente_id: "9031" },
@@ -4290,13 +4289,12 @@ test("dedicatedAccounts.create con single_use: va entre amount y description, y 
       description: "Pago único del cliente 9031",
       single_use: true,
       amount: 45000,
-      alias: "cliente.9031",
     },
     { idempotencyKey: "alta-un-uso" },
   );
   assert.equal(
     api.last.body,
-    '{"alias":"cliente.9031","amount":45000,"single_use":true,' +
+    '{"amount":45000,"single_use":true,' +
       '"description":"Pago \\u00fanico del cliente 9031","external_reference":"cliente-9031",' +
       '"metadata":{"cliente_id":"9031"}}',
   );
@@ -4364,8 +4362,7 @@ for (const [amount, json] of [
   });
 }
 
-const DEDICATED_CREATE_NAMES =
-  "alias, amount, single_use, description, external_reference y metadata";
+const DEDICATED_CREATE_NAMES = "amount, single_use, description, external_reference y metadata";
 const DEDICATED_METADATA_TYPE =
   'metadata tiene que ser un objeto de string a string, como { cliente_id: "8812" }.';
 
@@ -4395,6 +4392,12 @@ const DEDICATED_CREATE_INVALID: Array<
     { amount: 45000, merchant: MERCHANT_ID },
     TypeError,
     `dedicatedAccounts.create no acepta "merchant": los parámetros son ${DEDICATED_CREATE_NAMES}.`,
+  ],
+  [
+    "alias, que lo generamos nosotros (desde la 1.6.1 no es un parámetro)",
+    { amount: 45000, alias: "cliente.8812" },
+    TypeError,
+    `dedicatedAccounts.create no acepta "alias": los parámetros son ${DEDICATED_CREATE_NAMES}.`,
   ],
   ["una metadata que es un array", { metadata: ["8812"] }, TypeError, DEDICATED_METADATA_TYPE],
   [
@@ -4442,23 +4445,27 @@ for (const [label, params, ErrorType, message] of DEDICATED_CREATE_INVALID) {
   });
 }
 
-test("lo demás lo valida la API: el formato del alias, los textos y el rango del monto llegan tal cual", async () => {
+test("lo demás lo valida la API: los textos y el rango del monto llegan tal cual", async () => {
   const api = new MockAPI();
   // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
   const accounts = api.client().dedicatedAccounts as any;
-  // Un alias con guion bajo (o con tildes, o de menos de 6 caracteres) viaja como lo pasaste.
-  api.addError(400, "PARAMETER_INVALID", ALIAS_FORMAT_MESSAGE, { field: "alias" });
-  let error = await rejection(accounts.create({ alias: "Cliente_8812" }));
+  // Una description de más de 255 caracteres viaja como la pasaste: el largo lo valida la API.
+  const description = "x".repeat(256);
+  api.addError(400, "PARAMETER_INVALID", DESCRIPTION_INVALID_MESSAGE, { field: "description" });
+  let error = await rejection(accounts.create({ description }));
   assert.ok(error instanceof InvalidRequestError);
   assert.equal(error.code, "PARAMETER_INVALID");
-  assert.equal(error.param, "alias");
-  assert.equal(error.message, ALIAS_FORMAT_MESSAGE);
-  assert.equal(api.last.body, '{"alias":"Cliente_8812"}');
-  // El tipo del alias tampoco se chequea antes: un número viaja y lo rechaza la API.
-  api.addError(400, "PARAMETER_INVALID", ALIAS_FORMAT_MESSAGE, { field: "alias" });
-  error = await rejection(accounts.create({ alias: 881234 }));
-  assert.equal(error.param, "alias");
-  assert.equal(api.last.body, '{"alias":881234}');
+  assert.equal(error.param, "description");
+  assert.equal(error.message, DESCRIPTION_INVALID_MESSAGE);
+  assert.equal(api.last.body, `{"description":"${description}"}`);
+  // Una external_reference en dos líneas, también.
+  api.addError(400, "PARAMETER_INVALID", EXTERNAL_REFERENCE_INVALID_MESSAGE, {
+    field: "external_reference",
+  });
+  error = await rejection(accounts.create({ external_reference: "cliente\n8812" }));
+  assert.equal(error.param, "external_reference");
+  assert.equal(error.message, EXTERNAL_REFERENCE_INVALID_MESSAGE);
+  assert.equal(api.last.body, '{"external_reference":"cliente\\n8812"}');
   // Un monto fuera de rango (0, o más de 99999999.99) o con más de 2 decimales.
   for (const [amount, json] of [
     [0, "0"],
@@ -4481,19 +4488,23 @@ test("lo demás lo valida la API: el formato del alias, los textos y el rango de
   assert.equal(api.requests.length, 6); // los 4xx no se reintentan
 });
 
-test("dedicatedAccounts.create: ALIAS_UNAVAILABLE es UnprocessableEntityError, en alias y sin reintentos", async () => {
+test("dedicatedAccounts.create: el alias no es un parámetro (1.6.1): con cualquier valor, TypeError sin mandar nada", async () => {
+  // Lo generamos siempre nosotros y la API lo rechaza con PARAMETER_UNKNOWN, también en null o "".
+  // El SDK falla antes, como con cualquier parámetro desconocido, también con tu idempotencyKey.
   const api = new MockAPI();
-  api.addError(422, "ALIAS_UNAVAILABLE", ALIAS_UNAVAILABLE_MESSAGE, { field: "alias" });
-  const error = await rejection(
-    api.client().dedicatedAccounts.create({ alias: "pagos.cliente" }, { idempotencyKey: "alta-1" }),
-  );
-  assert.ok(error instanceof UnprocessableEntityError);
-  assert.equal(error.code, "ALIAS_UNAVAILABLE");
-  assert.equal(error.httpStatus, 422);
-  assert.equal(error.message, ALIAS_UNAVAILABLE_MESSAGE);
-  assert.deepEqual(error.data, { field: "alias" });
-  assert.equal(error.idempotencyKey, "alta-1");
-  assert.equal(api.requests.length, 1);
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const untyped = api.client().dedicatedAccounts as any;
+  for (const alias of ["cliente.8812", "", null, undefined, 881234]) {
+    const error = await rejection(
+      untyped.create({ ...DEDICATED_PARAMS, alias }, { idempotencyKey: DEDICATED_CREATE_KEY }),
+    );
+    assert.equal(error.constructor, TypeError, String(alias));
+    assert.equal(
+      error.message,
+      `dedicatedAccounts.create no acepta "alias": los parámetros son ${DEDICATED_CREATE_NAMES}.`,
+    );
+  }
+  assert.deepEqual(api.requests, []);
 });
 
 test("dedicatedAccounts.create: BANK_UNAVAILABLE con Retry-After 120 da el error en una sola request", async () => {

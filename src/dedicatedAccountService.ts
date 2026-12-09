@@ -5,13 +5,6 @@ import type { APIRequestor } from "./requestor.ts";
 
 export interface DedicatedAccountCreateParams {
   /**
-   * El alias que querés para el CVU: de 6 a 20 caracteres (letras sin tildes ni ñ, números, punto
-   * o guion), que empieza y termina con una letra o un número. Lo guardamos en minúsculas. Sin él
-   * (o en `null`), generamos uno. Si no está disponible, la API responde `ALIAS_UNAVAILABLE`:
-   * probá con otro.
-   */
-  alias?: string | null;
-  /**
    * El único monto que acepta la cuenta, en pesos, hasta 2 decimales, entre 0.01 y 99999999.99:
    * `45000`, `"45000.50"` o un `Decimal`. Una transferencia por otro monto la devolvemos a quien
    * la hizo. Sin él (o en `null`), la cuenta acepta cualquier monto.
@@ -38,9 +31,9 @@ export interface DedicatedAccountCreateParams {
 const PATH = "/v1/dedicated_accounts";
 const OBJECT = "dedicated_account";
 // El espejo de la API (publicapi/dedicated_params.py): en ese orden viaja el body. Todos son
-// opcionales.
+// opcionales. El alias no es un parámetro (lo generamos siempre nosotros): pasarlo falla como
+// cualquier parámetro desconocido.
 const CREATE_PARAMS = [
-  "alias",
   "amount",
   "single_use",
   "description",
@@ -49,8 +42,8 @@ const CREATE_PARAMS = [
 ] as const;
 
 /**
- * El body en el orden de la API, solo con lo que vino. Acá, solo lo que nunca puede andar: una
- * `metadata` que no es un objeto y un `amount` que no es un monto. El formato del alias, que
+ * El body en el orden de la API, solo con lo que vino. Acá, solo lo que nunca puede andar: un
+ * parámetro desconocido, una `metadata` que no es un objeto y un `amount` que no es un monto. Que
  * `single_use` sea `true` o `false`, los largos y el rango del monto los valida la API, con el
  * campo en `data.field`.
  */
@@ -67,7 +60,6 @@ function createBody(params: unknown): Record<string, unknown> {
   const amount = values.amount;
   // single_use viaja como vino, también en false; en null no viaja, como los demás.
   return {
-    alias: values.alias,
     amount: amount === undefined || amount === null ? undefined : canonicalAmount(amount),
     single_use: values.single_use,
     description: values.description,
@@ -95,8 +87,8 @@ export class DedicatedAccountService {
 
   /**
    * Crea una cuenta dedicada (`POST /v1/dedicated_accounts`): un CVU nuevo, que nunca usó nadie,
-   * solo para esta cuenta, con un alias (el que pediste o uno que generamos; si no pediste uno y no
-   * pudimos registrarlo, `alias` es `null`). Vuelve `201` con `status: "active"`. Puede tardar hasta
+   * solo para esta cuenta, con un alias que generamos nosotros (no se puede elegir; si no pudimos
+   * registrarle uno, `alias` es `null`). Vuelve `201` con `status: "active"`. Puede tardar hasta
    * 45 s (el timeout por defecto, 65 s, alcanza).
    *
    * Con `amount`, acepta solo transferencias por exactamente ese monto: una por otro monto la
@@ -106,13 +98,11 @@ export class DedicatedAccountService {
    * sola (`closed_by` en `single_use`) y te llegan `dedicated_account.transfer_received` y
    * `dedicated_account.closed`, en cualquier orden. Las que no aceptamos no la usan.
    *
-   * Si el alias que pediste no está disponible, da `UnprocessableEntityError` con
-   * `code === "ALIAS_UNAVAILABLE"`: probá con otro. Si no pudimos darte el CVU, `APIError` con
-   * `code === "BANK_UNAVAILABLE"` y `retryAfter` en 120: no se creó nada y el SDK no reintenta
-   * solo. Cada alta que intentás, también las que no se crearon, suma a un tope por día (al
-   * llegar, `RateLimitError` con `error.data.limit` en `daily`). Si tu cuenta todavía no tiene las
-   * cuentas dedicadas habilitadas, `PermissionDeniedError` con `code === "API_NOT_ENABLED"`:
-   * escribinos a soporte@raya.cash.
+   * Si no pudimos darte el CVU, da `APIError` con `code === "BANK_UNAVAILABLE"` y `retryAfter` en
+   * 120: no se creó nada y el SDK no reintenta solo. Cada alta que intentás, también las que no se
+   * crearon, suma a un tope por día (al llegar, `RateLimitError` con `error.data.limit` en
+   * `daily`). Si tu cuenta todavía no tiene las cuentas dedicadas habilitadas,
+   * `PermissionDeniedError` con `code === "API_NOT_ENABLED"`: escribinos a soporte@raya.cash.
    *
    * La `idempotencyKey` es opcional pero recomendada: guardala con tu cliente y reusala si
    * reintentás. Si no la pasás, generamos una que protege los reintentos de esta llamada. Si no
