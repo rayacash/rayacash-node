@@ -1,2 +1,2 @@
 // Generado por scripts/sync-version.mjs desde package.json: no lo edites a mano.
-export const VERSION = "1.6.1";
+export const VERSION = "1.6.2";

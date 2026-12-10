@@ -794,7 +794,8 @@ const DEDICATED_NOT_ENABLED =
 
 /**
  * El bloque de las cuentas dedicadas en la entrada de la 1.6.0 del CHANGELOG: párrafo y bullets. Se
- * busca desde su título: la entrada de la 1.6.1, arriba, también empieza con «Cuentas dedicadas: ».
+ * busca desde su título: las entradas de la 1.6.1 y de la 1.6.2, arriba, también empiezan con
+ * «Cuentas dedicadas: ».
  */
 function changelogDedicatedBlock(): string {
   const changelog = readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
@@ -806,12 +807,18 @@ function changelogDedicatedBlock(): string {
   return changelog.slice(start, changelog.indexOf("\n\n", bullets + 1));
 }
 
-/** La entrada de la 1.6.1 del CHANGELOG, entera: del título al de la 1.6.0. */
-function changelogEntry161(): string {
+/** Una entrada del CHANGELOG, entera: de su título al de la versión anterior. */
+function changelogEntry(version: string): string {
   const changelog = readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
-  const start = changelog.indexOf("\n## 1.6.1\n");
-  assert.ok(start > 0, "falta la entrada de la 1.6.1 en el CHANGELOG");
+  const start = changelog.indexOf(`\n## ${version}\n`);
+  assert.ok(start > 0, `falta la entrada de la ${version} en el CHANGELOG`);
   return changelog.slice(start, changelog.indexOf("\n## ", start + 1));
+}
+
+/** Las versiones del CHANGELOG, de la más nueva a la más vieja. */
+function changelogVersions(): string[] {
+  const changelog = readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
+  return [...changelog.matchAll(/^## (\d+\.\d+\.\d+)$/gm)].map((match) => match[1] ?? "");
 }
 
 test("la sección Cuentas dedicadas: después de Merchants, en el índice y con la referencia", () => {
@@ -830,9 +837,8 @@ test("la sección Cuentas dedicadas: después de Merchants, en el índice y con 
     DEDICATED_NOT_ENABLED,
     "`201`",
     "hasta 45 s",
-    // El alias lo generamos siempre nosotros (1.6.1).
-    "- **El alias** lo generamos nosotros: no se puede elegir. Si no pudimos registrarle uno, " +
-      "`alias` es `null` y mostrás solo el CVU.",
+    '`code === "PARAMETER_INVALID"` y `error.param` en `alias`',
+    '`code === "ALIAS_UNAVAILABLE"`',
     '`code === "BANK_UNAVAILABLE"` y `error.retryAfter` en 120',
     "el SDK no reintenta solo",
     "`error.data.limit` en `daily`",
@@ -980,8 +986,7 @@ test("las cuentas dedicadas en «Antes de empezar», «Errores», «Idempotencia
   }
   // Sin habilitación por cuenta: API_NOT_ENABLED va solo entre los errores de la sección.
   assert.doesNotMatch(item, /API_NOT_ENABLED|habilit|piloto/i, item);
-  // «Errores»: DEDICATED_ACCOUNT_NOT_FOUND cierra su fila, como en el catálogo. ALIAS_UNAVAILABLE
-  // salió con la 1.6.1 (el alias ya no se elige): DESCRIPTOR_REJECTED vuelve a cerrar la del 422.
+  // «Errores»: cada código cierra su fila, como en el catálogo.
   const errors = readmeSection("Errores");
   const codes = (start: string): string[] => {
     const row = errors.split("\n").find((line) => line.startsWith(start)) ?? "";
@@ -990,8 +995,13 @@ test("las cuentas dedicadas en «Antes de empezar», «Errores», «Idempotencia
   const notFound = codes("| `NotFoundError` (subclase de la anterior) | 404 | ");
   assert.deepEqual(notFound.slice(-2), ["`MERCHANT_NOT_FOUND`", "`DEDICATED_ACCOUNT_NOT_FOUND`"]);
   const unprocessable = codes("| `UnprocessableEntityError` | 422 | ");
-  assert.equal(unprocessable.at(-1), "`DESCRIPTOR_REJECTED`");
-  assert.doesNotMatch(errors, /ALIAS_UNAVAILABLE|alias que pediste/);
+  assert.deepEqual(unprocessable.slice(-2), ["`DESCRIPTOR_REJECTED`", "`ALIAS_UNAVAILABLE`"]);
+  assert.ok(
+    errors.includes(
+      "`ALIAS_UNAVAILABLE`: el alias que pediste para una [cuenta dedicada](#cuentas-dedicadas) " +
+        "no está disponible (`error.data.field` en `alias`): probá con otro.",
+    ),
+  );
   assert.ok(
     readmeSection("Idempotencia").includes(
       "las de las cuentas dedicadas (`dedicatedAccounts.create` y `close`)",
@@ -1035,16 +1045,17 @@ test("las cuentas dedicadas en «Antes de empezar», «Errores», «Idempotencia
 });
 
 test("las cuentas dedicadas: sin un caso de uso puntual, «piloto», habilitación por cuenta, quién emite el CVU ni el banco", () => {
-  // La sección del README (la página de npm), su bloque del CHANGELOG (y la entrada de la 1.6.1), el
-  // ejemplo y el código nuevo (sus comentarios llegan a dist/) no nombran ningún caso de uso
-  // puntual, nunca dicen «piloto» ni que se habilitan por cuenta (API_NOT_ENABLED va solo entre los
-  // errores) y no nombran al titular legal de los CVU, su CUIT, los pools, los interruptores ni a
-  // quién procesa las transferencias. Tampoco dicen que el banco hace algo.
+  // La sección del README (la página de npm), su bloque del CHANGELOG (y las entradas de la 1.6.1 y
+  // de la 1.6.2), el ejemplo y el código nuevo (sus comentarios llegan a dist/) no nombran ningún
+  // caso de uso puntual, nunca dicen «piloto» ni que se habilitan por cuenta (API_NOT_ENABLED va
+  // solo entre los errores) y no nombran al titular legal de los CVU, su CUIT, los pools, los
+  // interruptores ni a quién procesa las transferencias. Tampoco dicen que el banco hace algo.
   const read = (file: string): string => readFileSync(path.join(ROOT, file), "utf8");
   const docs: [string, string][] = [
     ["README.md › Cuentas dedicadas", readmeSection("Cuentas dedicadas")],
     ["CHANGELOG.md › Cuentas dedicadas", changelogDedicatedBlock()],
-    ["CHANGELOG.md › 1.6.1", changelogEntry161()],
+    ["CHANGELOG.md › 1.6.1", changelogEntry("1.6.1")],
+    ["CHANGELOG.md › 1.6.2", changelogEntry("1.6.2")],
     [DEDICATED_EXAMPLE, read(DEDICATED_EXAMPLE)],
     ...DEDICATED_SOURCES.map((file): [string, string] => [file, read(file)]),
   ];
@@ -1077,8 +1088,8 @@ test("las cuentas dedicadas: sin un caso de uso puntual, «piloto», habilitaci�
 test("el CHANGELOG: las cuentas dedicadas en la 1.6.0, debajo de lo que ya estaba", () => {
   const changelog = readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
   // En la entrada de la 1.6.0 (ya publicada: no cambia), después de su primer bloque y antes de la
-  // 1.5.1. Se busca desde su título: la entrada de la 1.6.1 también empieza con «Cuentas
-  // dedicadas: ».
+  // 1.5.1. Se busca desde su título: las entradas de la 1.6.1 y de la 1.6.2 también empiezan con
+  // «Cuentas dedicadas: ».
   const heading = changelog.indexOf("\n## 1.6.0");
   const start = changelog.indexOf("\nCuentas dedicadas: ", heading);
   assert.ok(heading > 0 && heading < start, "va en la entrada de la 1.6.0");
@@ -1115,10 +1126,10 @@ test("el CHANGELOG: las cuentas dedicadas en la 1.6.0, debajo de lo que ya estab
 });
 
 test("el CHANGELOG: la 1.6.1, arriba de la 1.6.0, saca el alias de crear una cuenta dedicada", () => {
-  const changelog = readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8");
-  const versions = [...changelog.matchAll(/^## (\d+\.\d+\.\d+)$/gm)].map((match) => match[1]);
-  assert.deepEqual(versions.slice(0, 2), ["1.6.1", "1.6.0"]);
-  const entry = changelogEntry161();
+  // Ya publicada: queda como se publicó, aunque la 1.6.2 devolvió el alias.
+  const entry = changelogEntry("1.6.1");
+  const versions = changelogVersions();
+  assert.equal(versions[versions.indexOf("1.6.1") + 1], "1.6.0");
   for (const text of [
     "Cuentas dedicadas: el alias ya no se elige.",
     '`InvalidRequestError` con `code === "PARAMETER_UNKNOWN"`',
@@ -1126,7 +1137,7 @@ test("el CHANGELOG: la 1.6.1, arriba de la 1.6.0, saca el alias de crear una cue
       "reciben `alias`",
     "`DedicatedAccountCreateParams` no lo tiene",
     "pasarlo falla con `TypeError` sin mandar nada, como cualquier parámetro desconocido",
-    // El body, en el orden de la API: sin alias adelante.
+    // El body, en el orden de la API de entonces: sin alias adelante.
     "`amount`, `single_use`, `description`, `external_reference` y `metadata`",
     "`account.alias` no cambia",
     "sale `ALIAS_UNAVAILABLE`, y el catálogo queda en 69 códigos",
@@ -1137,30 +1148,26 @@ test("el CHANGELOG: la 1.6.1, arriba de la 1.6.0, saca el alias de crear una cue
   assert.doesNotMatch(entry, /`alias`, `amount`/);
 });
 
-test("el alias de una cuenta dedicada no se elige (1.6.1): ni el README, ni los ejemplos, ni el código lo ofrecen", () => {
-  const read = (file: string): string => readFileSync(path.join(ROOT, file), "utf8");
-  // ALIAS_UNAVAILABLE salió del contrato: no aparece en el README, en examples/ ni en src/ (cuyos
-  // comentarios llegan a dist/).
-  const examples = readdirSync(path.join(ROOT, "examples")).map((name) =>
-    path.join("examples", name),
-  );
-  const sources = readdirSync(path.join(ROOT, "src")).map((name) => path.join("src", name));
-  for (const file of ["README.md", ...examples, ...sources]) {
-    assert.doesNotMatch(read(file), /ALIAS_UNAVAILABLE/, file);
-  }
-  // La sección no ofrece elegirlo ni da sus reglas, y ningún objeto lleva alias como clave.
-  const section = readmeSection("Cuentas dedicadas");
-  assert.doesNotMatch(
-    section,
-    /que prefieras|pedís uno|pediste|[Uu]no pedido|6 a 20 caracteres|`error\.param` en `alias`/,
-  );
-  assert.doesNotMatch(section, /\balias\s*:/);
-  assert.doesNotMatch(read(DEDICATED_EXAMPLE), /\balias\s*:/);
-  // Ni el código: alias no está entre los parámetros de crear ni en sus docstrings.
-  const service = read(path.join("src", "dedicatedAccountService.ts"));
-  assert.doesNotMatch(service, /"alias"|\balias\?:/);
-  for (const file of DEDICATED_SOURCES) {
-    assert.doesNotMatch(read(file), /pediste|que querés para el CVU|6 a 20 caracteres/, file);
+test("el CHANGELOG: la 1.6.2, arriba de la 1.6.1, devuelve el alias de crear una cuenta dedicada", () => {
+  const entry = changelogEntry("1.6.2");
+  const versions = changelogVersions();
+  assert.equal(versions[versions.indexOf("1.6.2") + 1], "1.6.1");
+  for (const text of [
+    "Cuentas dedicadas: vuelve el alias elegido.",
+    "la API lo vuelve a aceptar, así que esta versión lo devuelve: todo queda como en la 1.6.0.",
+    "`client.dedicatedAccounts.create(params?, options?)` y `DedicatedAccount.create(…)` vuelven " +
+      "a recibir `alias` (`DedicatedAccountCreateParams.alias?: string | null`)",
+    "de 6 a 20 caracteres (letras sin tildes ni ñ, números, punto o guion), que empieza y termina " +
+      "con una letra o un número",
+    "Sin él (o en `null`), lo generamos nosotros.",
+    // El body, en el orden de la API: con el alias adelante, como en la 1.6.0.
+    "`alias`, `amount`, `single_use`, `description`, `external_reference` y `metadata`",
+    "vuelve `ALIAS_UNAVAILABLE` (`UnprocessableEntityError`, con `error.data.field` en `alias`)",
+    "El catálogo vuelve a 70 códigos.",
+    "README: «Cuentas dedicadas» y «Errores» como en la 1.6.0.",
+    "El código que no pasa `alias` sigue igual que con la 1.6.1.",
+  ]) {
+    assert.ok(entry.includes(text), text);
   }
 });
 
