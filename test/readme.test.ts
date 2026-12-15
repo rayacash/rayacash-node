@@ -822,11 +822,12 @@ function changelogVersions(): string[] {
 }
 
 test("la sección Cuentas dedicadas: después de Merchants, en el índice y con la referencia", () => {
+  // Desde la 1.7.0 la sigue «Conciliación» (antes, «Identidad»).
   assert.ok(
     README.includes(
-      "\n- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n- [Identidad](#identidad)\n",
+      "\n- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n- [Conciliación](#conciliación)\n",
     ),
-    "falta en el índice, entre Merchants e Identidad",
+    "falta en el índice, entre Merchants y Conciliación",
   );
   const start = README.indexOf("\n## Cuentas dedicadas\n");
   assert.ok(README.indexOf("\n## Merchants\n") < start, "va después de «Merchants»");
@@ -1166,6 +1167,332 @@ test("el CHANGELOG: la 1.6.2, arriba de la 1.6.1, devuelve el alias de crear una
     "El catálogo vuelve a 70 códigos.",
     "README: «Cuentas dedicadas» y «Errores» como en la 1.6.0.",
     "El código que no pasa `alias` sigue igual que con la 1.6.1.",
+  ]) {
+    assert.ok(entry.includes(text), text);
+  }
+});
+
+// La conciliación (1.7.0): la sección, su ejemplo, su entrada del CHANGELOG y su código.
+const RECONCILIATION_EXAMPLE = path.join("examples", "conciliar-una-transferencia.mjs");
+const RECONCILIATION_SOURCES = [
+  path.join("src", "reconciliation.ts"),
+  path.join("src", "reconciliationService.ts"),
+];
+// Los seis estados, en el orden de la API.
+const RECONCILIATION_STATUSES = [
+  "listed",
+  "received",
+  "returned",
+  "not_credited",
+  "support",
+  "not_found",
+];
+
+test("la sección Conciliación: después de Cuentas dedicadas, en el índice y con la referencia", () => {
+  assert.ok(
+    README.includes(
+      "\n- [Cuentas dedicadas](#cuentas-dedicadas)\n- [Conciliación](#conciliación)\n- [Identidad](#identidad)\n",
+    ),
+    "falta en el índice, entre Cuentas dedicadas e Identidad",
+  );
+  const start = README.indexOf("\n## Conciliación\n");
+  assert.ok(
+    README.indexOf("\n## Cuentas dedicadas\n") < start,
+    "va después de «Cuentas dedicadas»",
+  );
+  assert.ok(start < README.indexOf("\n## Identidad\n"), "va antes de «Identidad»");
+  const section = readmeSection("Conciliación");
+  for (const text of [
+    "https://raya.cash/api/reconciliations",
+    "**Es solo una consulta: no acredita ni devuelve nada.**",
+    // Solo en tu cuenta real: con una clave de prueba, 403.
+    "con una clave de prueba (`raya_sk_test_…`) responde 403 `SANDBOX_NOT_SUPPORTED`",
+    "Como solo consulta, probala con la clave secreta de tu cuenta (`raya_sk_live_…`).",
+    // Para qué CVUs sirve, los que responden not_found y, justo después, la excepción: una
+    // transferencia a un cliente de Raya PSP que ya registramos (como en la referencia).
+    "Sirve para las transferencias a tu CVU, al CVU de un pago tuyo (de la API, de un link de " +
+      "pago, de Raya.js o de Raya Connect a tu nombre) y a tus [cuentas dedicadas]",
+    "No sirve para las transferencias a los CVUs de tus clientes de Raya PSP ni para los pagos " +
+      "que tu app de Raya Connect cobra para tus cuentas conectadas: esas responden `not_found`. " +
+      "La excepción es una transferencia a un cliente de Raya PSP que ya registramos: responde " +
+      "`listed`, con `destination` en `account` y `listed` en `null`.",
+    // A qué CVU llegó: account también es, ya registrada, la de un cliente de Raya PSP.
+    "- **`destination`** es `account`: tu CVU: un depósito en tu cuenta (o, ya registrada, una " +
+      "transferencia al CVU de un cliente tuyo de Raya PSP); `payment`: el CVU de un pago tuyo: " +
+      "de la API, de un link de pago, de Raya.js o de Raya Connect a tu nombre; o " +
+      "`dedicated_account`: una cuenta dedicada, con su CVU en `dedicated_account`. Es `null` " +
+      "solo en `not_found`.",
+    // Dónde está el COELSA ID (el texto de ayuda del dashboard) y que es el reference.
+    "El COELSA ID está en el comprobante de la transferencia; en algunos bancos figura como " +
+      "«Código de identificación». Tiene 22 letras y números",
+    "el mismo identificador que el `reference` de una `Transfer` o de una `DedicatedAccountTransfer`",
+    "| `client.reconciliations.create(params, options?)` | `POST /v1/reconciliations` | " +
+      "`Reconciliation` |",
+    "En el estilo global es `Reconciliation.create(params)`.",
+    "Siempre vuelve `200` con una `Reconciliation`, también cuando no la encontramos",
+    // listed: registrada (no «cobrada»), el objeto en su clase, o null.
+    "| `listed` | Ya la registramos: está en tus movimientos, en el objeto de `listed`.",
+    "el `Payment` (como el de `payments.retrieve`), la `Transfer` de un depósito",
+    "Puede ser `null` aunque esté registrada: lo que no tiene un objeto en esta API (por " +
+      "ejemplo, un pago de la integración anterior, o una transferencia a una cuenta dedicada que " +
+      "no aceptamos y todavía estamos devolviendo).",
+    "| Mirá el `status` de ese objeto: entregá solo con un pago `succeeded`, una transferencia " +
+      "`completed` o una transferencia de cuenta dedicada `received` (un pago `failed` o " +
+      "`refunded`, o una transferencia `returned`, no suman a tu saldo). Si `listed` es `null`, " +
+      "no la des por cobrada: mirala en Transacciones, en el dashboard. |",
+    // returned: normalmente se la devolvemos, y qué hacer según en qué está la devolución.
+    "| `returned` | Llegó, pero ningún pago la tomó y no suma a tu saldo. Normalmente se la " +
+      "devolvemos automáticamente a quien la hizo: `returned` dice en qué está. | No entregues " +
+      "nada. Con `returning` o `returned`, si quien te pagó todavía te debe, pedile que vuelva a " +
+      "pagar; con `review` o `closed`, escribinos a soporte@raya.cash con el comprobante. |",
+    "`returning`: se la estamos devolviendo;",
+    "`returned`: se la devolvimos (`returned_at` dice cuándo);",
+    "`review`: la estamos revisando antes de devolverla;",
+    "`closed`: no la devolvemos automáticamente: si tenés dudas, escribinos a soporte@raya.cash.",
+    // received: nunca entregar, y el webhook de cada destino.
+    "nunca entregues con `received`",
+    "`transfer.received` si llegó a tu CVU (`account`)",
+    "`payment.succeeded` (o `payment.failed`, si transfirieron de menos) si llegó al CVU de un " +
+      "pago (`payment`)",
+    "`dedicated_account.transfer_received` (o `dedicated_account.transfer_returned`, si no la " +
+      "aceptamos) si llegó a una cuenta dedicada (`dedicated_account`)",
+    "Si el pago ya no la toma (por ejemplo, porque venció), no hay evento: la consulta pasa a " +
+      "decir `returned`.",
+    // La regla de las 24 h y el anti-oráculo.
+    "**Una `received` de hace más de 24 h** (por `transfer.created_at`) llega como `support`",
+    "no distinguimos una transferencia que no existe de una que no es para tu cuenta",
+    "soporte@raya.cash con el comprobante",
+    // Lo que valida el SDK y lo que valida la API.
+    "el SDK solo chequea que `coelsa_id` sea un string (si no, `TypeError`)",
+    '`code === "PARAMETER_INVALID"` y `error.param` en `coelsa_id`',
+    '`code === "BANK_UNAVAILABLE"` o `code === "TEMPORARILY_UNAVAILABLE"`',
+    "`RateLimitError` con `error.retryAfter`",
+    "**No lleva `Idempotency-Key`** ni acepta `idempotencyKey`",
+    "existe desde la 1.7.0",
+    RECONCILIATION_EXAMPLE,
+  ]) {
+    assert.ok(section.includes(text), text);
+  }
+  // Los seis estados, en su tabla y en el orden de la API, y los cuatro de la devolución.
+  const header = "| `status` | Qué quiere decir | Qué hacer |\n|---|---|---|\n";
+  assert.ok(section.includes(header), "falta la tabla de los estados");
+  const table = section.slice(section.indexOf(header) + header.length);
+  const rows = table.slice(0, table.indexOf("\n\n")).split("\n");
+  assert.deepEqual(
+    rows.map((row) => /^\| `([a-z_]+)` \| /.exec(row)?.[1]),
+    RECONCILIATION_STATUSES,
+  );
+  for (const status of ["returning", "returned", "review", "closed"]) {
+    assert.ok(section.includes(`\`${status}\`: `), status);
+  }
+  for (const reason of ["no_payment", "expired_unpaid", "canceled", "paid", "failed", "refunded"]) {
+    assert.ok(section.includes(`\`${reason}\``), reason);
+  }
+  // Sin los topes: se ven en la respuesta (Retry-After), nunca en la doc.
+  assert.doesNotMatch(section, /\d+\s*(?:consultas|requests)?\s*(?:por|\/)\s*(?:minuto|hora)/i);
+});
+
+test("la sección Conciliación: el ejemplo usa el COELSA ID de la referencia y la clave secreta", () => {
+  const section = readmeSection("Conciliación");
+  const blocks = [...section.matchAll(/```js\n([\s\S]*?)```/g)].map((match) => match[1] ?? "");
+  assert.equal(blocks.length, 1);
+  const block = blocks[0] ?? "";
+  assert.ok(block.includes("new RayaClient(process.env.RAYA_SECRET_KEY)"));
+  assert.match(
+    block,
+    /client\.reconciliations\.create\(\{\n\s+coelsa_id: "M8R2T5W1Z4C7F0H3K6N9PQ",/,
+  );
+  assert.match(block, /reconciliation\.listed instanceof Payment/);
+  // Todos los COELSA ID de la sección son de 22 letras y números, sintéticos: los de la referencia.
+  const ids = [...section.matchAll(/"([A-Z0-9]{22})"/g)].map((match) => match[1]);
+  assert.deepEqual(ids, ["M8R2T5W1Z4C7F0H3K6N9PQ"]);
+});
+
+test("la conciliación en «Estilo global», «Idempotencia», «Sandbox» y «Seguridad»", () => {
+  assert.ok(README.includes("`DedicatedAccount`, `Reconciliation`, `ConnectOrder`"));
+  assert.ok(
+    readmeSection("Estilo global").includes("la conciliación (`Reconciliation.create(…)`)"),
+  );
+  // Ahora son tres los POST sin Idempotency-Key.
+  assert.ok(
+    readmeSection("Idempotencia").includes(
+      "`oauth.token`, `testHelpers.payments.simulateTransfer` (del [sandbox](#sandbox)) y " +
+        "`reconciliations.create` son los únicos POST que no la llevan",
+    ),
+  );
+  const notYet =
+    readmeSection("Sandbox")
+      .split("\n")
+      .find((line) => line.startsWith("- **Todavía no está disponible en el sandbox:**")) ?? "";
+  assert.ok(notYet.includes("la conciliación (`reconciliations.*`)"), notYet);
+  const security = readmeSection("Seguridad");
+  assert.ok(
+    security.includes(
+      "- El `payer_name` de una [conciliación](#conciliación) (el titular de la cuenta de quien " +
+        "transfirió) también es un dato personal: no lo escribas en logs " +
+        "(`console.log(reconciliation)` lo muestra).",
+    ),
+  );
+});
+
+test("la conciliación: sin nombrar a la red ni a quién procesa las transferencias, sin pools ni topes", () => {
+  // La sección (la página de npm), la entrada de la 1.7.0 del CHANGELOG, el ejemplo y el código
+  // nuevo (sus comentarios llegan a dist/) dicen «COELSA ID», nunca el nombre de la red solo (en
+  // el código, coelsa_id y coelsaId son nombres), y nunca que el banco verifica, acepta o rechaza
+  // algo.
+  const read = (file: string): string => readFileSync(path.join(ROOT, file), "utf8");
+  const docs: [string, string][] = [
+    ["README.md › Conciliación", readmeSection("Conciliación")],
+    ["CHANGELOG.md › 1.7.0", changelogEntry("1.7.0")],
+    [RECONCILIATION_EXAMPLE, read(RECONCILIATION_EXAMPLE)],
+    ...RECONCILIATION_SOURCES.map((file): [string, string] => [file, read(file)]),
+  ];
+  for (const [where, text] of docs) {
+    assert.ok(text.length > 500, where);
+    assert.ok(text.includes("COELSA ID"), where);
+    const rest = text.replace(/COELSA ID|coelsa_id|id_coelsa|coelsaId/g, "");
+    assert.doesNotMatch(rest, /coelsa/i, where);
+    assert.doesNotMatch(text, /PHILIDOR|30718257073|coinag|\bpools?\b|interruptor|piloto/i, where);
+    assert.doesNotMatch(text, /el banco (?:verifica|acepta|rechaza)|lo verifica el banco/i, where);
+  }
+  // El ejemplo solo lee: lo dice, y nunca manda una Idempotency-Key.
+  const example = read(RECONCILIATION_EXAMPLE);
+  assert.ok(example.includes("Solo lee (POST /v1/reconciliations): no acredita ni devuelve nada."));
+  assert.doesNotMatch(example, /idempotencyKey|randomUUID/);
+});
+
+test("la conciliación: listed es «registrada», no «cobrada», y returned no promete la devolución", () => {
+  // Un listed puede traer un pago failed o refunded, o una transferencia a una cuenta dedicada
+  // returned (ninguno suma a tu saldo), o null; un returned en closed no se devuelve solo. Ni la
+  // sección, ni la 1.7.0 del CHANGELOG, ni el ejemplo, ni el código nuevo (sus comentarios llegan
+  // a dist/) pueden decir que con listed ya la tenés ni que siempre se la devolvemos.
+  const read = (file: string): string => readFileSync(path.join(ROOT, file), "utf8");
+  // Un comentario de varias líneas, en una sola: sin los « * » del comienzo de cada línea.
+  const flat = (text: string): string => text.replace(/\n\s*(?:\*|\/\/)\s?/g, " ");
+  const docs: [string, string][] = [
+    ["README.md › Conciliación", readmeSection("Conciliación")],
+    ["CHANGELOG.md › 1.7.0", changelogEntry("1.7.0")],
+    [RECONCILIATION_EXAMPLE, read(RECONCILIATION_EXAMPLE)],
+    ...RECONCILIATION_SOURCES.map((file): [string, string] => [file, read(file)]),
+  ];
+  for (const [where, text] of docs) {
+    assert.doesNotMatch(
+      flat(text),
+      /ya la tenés|ya está en tu cuenta|ya están en tu cuenta|decidí con `status`|resolvimos de otra forma|devolvemos sola|cuando `status` es `listed`/i,
+      where,
+    );
+    // «Se la devolvemos» solo con «normalmente» adelante: en closed no se la devolvemos.
+    assert.doesNotMatch(flat(text), /(?<!normalmente )se la devolvemos\b/i, where);
+  }
+  // El JSDoc de la clase: con qué entregar en un listed.
+  assert.ok(
+    flat(read(path.join("src", "reconciliation.ts"))).includes(
+      "Nunca entregues con `received`. En `listed`, mirá el `status` del objeto: entregá solo con " +
+        "un `Payment` `succeeded`, un `Transfer` `completed` o una `DedicatedAccountTransfer` " +
+        "`received`.",
+    ),
+  );
+  assert.ok(
+    flat(read(path.join("src", "reconciliation.ts"))).includes(
+      "`closed`: no la devolvemos automáticamente: si tenés dudas, escribinos a soporte@raya.cash.",
+    ),
+  );
+  // El ejemplo: qué quiere decir el objeto de un listed (nunca «ya está en tu cuenta» sin mirar
+  // su status), el webhook de cada destino, closed sin prometer la devolución y los dos 503.
+  const example = read(RECONCILIATION_EXAMPLE);
+  for (const text of [
+    'listed.status === "succeeded"',
+    'listed.status === "completed"',
+    'listed.status === "received"',
+    "no la des por cobrada; mirala en Transacciones, en el dashboard.",
+    '"payment.succeeded (o payment.failed, si transfirieron de menos)"',
+    '"dedicated_account.transfer_received (o dedicated_account.transfer_returned, si no la aceptamos)"',
+    "si quien te pagó todavía te debe, pedile que vuelva a pagar",
+    "escribinos a soporte@raya.cash con el comprobante",
+    '(error.code === "BANK_UNAVAILABLE" || error.code === "TEMPORARILY_UNAVAILABLE")',
+  ]) {
+    assert.ok(example.includes(text), text);
+  }
+  assert.match(
+    example,
+    /`Está registrada como un pago \$\{listed\.status\}: no suma a tu saldo\.`/,
+  );
+  assert.match(
+    example,
+    /case "closed":\n\s+return `No la devolvemos automáticamente: \$\{support\}\.`;/,
+  );
+  // La cabecera de src/index.ts (llega a dist/) nunca escribe el objeto de listed en un log: trae
+  // los datos de quien pagó.
+  const index = read(path.join("src", "index.ts"));
+  assert.ok(index.includes("//   console.log(reconciliation.status, reconciliation.listed?.id);"));
+  assert.doesNotMatch(index, /console\.log\([^)]*reconciliation\.listed\)/);
+  // Los tres POST sin Idempotency-Key también se reintentan sin riesgo (retry.ts y shouldRetry).
+  for (const file of [path.join("src", "retry.ts"), path.join("src", "errors.ts")]) {
+    const text = flat(read(file));
+    for (const piece of [
+      "Los tres que no la llevan tampoco",
+      "oauth.token",
+      "PAYMENT_NOT_PENDING",
+      "reconciliations.create",
+    ]) {
+      assert.ok(text.includes(piece), `${file}: ${piece}`);
+    }
+    assert.doesNotMatch(text, /los POST siempre llevan Idempotency-Key/i, file);
+  }
+});
+
+test("la conciliación: el JSDoc de destination (llega a dist/*.d.ts) dice a qué CVU llegó, como la referencia", () => {
+  // En el tipo ReconciliationDestination y en el campo destination, con los textos de la sección:
+  // account también es, ya registrada, una transferencia a un cliente de Raya PSP.
+  const source = readFileSync(path.join(ROOT, "src", "reconciliation.ts"), "utf8");
+  // Un comentario de varias líneas, en una sola: sin los « * » ni los espacios de más.
+  const flat = source.replace(/\n\s*\*(?!\/)/g, " ").replace(/\s+/g, " ");
+  for (const text of [
+    "- `account`: tu CVU: un depósito en tu cuenta (o, ya registrada, una transferencia al CVU " +
+      "de un cliente tuyo de Raya PSP).",
+    "- `payment`: el CVU de un pago tuyo: de la API, de un link de pago, de Raya.js o de Raya " +
+      "Connect a tu nombre.",
+    "- `dedicated_account`: el de una cuenta dedicada.",
+  ]) {
+    assert.equal(flat.split(text).length - 1, 2, text);
+  }
+  assert.ok(
+    flat.includes(
+      "A qué CVU llegó (string abierto: pueden sumarse valores). `null` solo en `not_found`.",
+    ),
+  );
+  // Lo de antes, sin el pago tuyo ni la excepción, no vuelve.
+  assert.doesNotMatch(
+    flat,
+    /`account` \(el de tu cuenta: un depósito\)|`payment` \(el de un pago\)/,
+  );
+});
+
+test("el CHANGELOG: la 1.7.0, arriba de la 1.6.2, suma la conciliación", () => {
+  const versions = changelogVersions();
+  assert.deepEqual(versions.slice(0, 2), ["1.7.0", "1.6.2"]);
+  const entry = changelogEntry("1.7.0");
+  for (const text of [
+    "Conciliación: consultá por su COELSA ID una transferencia que te hicieron",
+    "Te decimos si ya la registramos, si la recibimos y el aviso está por llegar, si llegó y " +
+      "ningún pago la tomó (normalmente se la devolvemos a quien la hizo)",
+    "Es solo una consulta: no acredita ni devuelve nada.",
+    "`client.reconciliations.create(params, options?)` (`POST /v1/reconciliations`)",
+    '`status: "not_found"`, nunca un `NotFoundError`',
+    "No lleva Idempotency-Key",
+    "`Reconciliation.create(…)`",
+    "`Reconciliation` (`reconciliation`, 8 claves y sin `id`",
+    "`listed`, `received`, `returned`, `not_credited`, `support` o `not_found`",
+    "`Reconciliation.Transfer`",
+    "`Reconciliation.Returned`",
+    "o `null`; antes de entregar, mirá su `status`)",
+    "Una `received` de hace más de 24 h llega como `support`.",
+    "`ReconciliationService`, `ReconciliationCreateParams`, `ReconciliationStatus`, " +
+      "`ReconciliationDestination`, `ReconciliationReturnStatus` y `ReconciliationReturnReason`",
+    "el catálogo sigue en 70 códigos",
+    '`code === "SANDBOX_NOT_SUPPORTED"`',
+    "examples/conciliar-una-transferencia.mjs",
+    "Sin cambios incompatibles: lo de la 1.6.2 sigue igual.",
   ]) {
     assert.ok(entry.includes(text), text);
   }

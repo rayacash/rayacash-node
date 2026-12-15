@@ -1,4 +1,4 @@
-// Los 45 endpoints: método, ruta, query, body y headers exactos.
+// Los 46 endpoints: método, ruta, query, body y headers exactos.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -16,6 +16,7 @@ import {
   ConnectPayout,
   DedicatedAccount,
   type DedicatedAccountCreateParams,
+  DedicatedAccountTransfer,
   IdempotencyError,
   IdentityVerification,
   IdentityVerificationFiles,
@@ -37,6 +38,8 @@ import {
   type PspCustomerCreateParams,
   PspTransfer,
   RateLimitError,
+  RayaObject,
+  Reconciliation,
   Transfer,
   UnprocessableEntityError,
   User,
@@ -56,6 +59,8 @@ import {
   DEDICATED_ACCOUNT_SINGLE_USE_ACTIVE,
   DEDICATED_ACCOUNT_SINGLE_USE_CVU,
   DEDICATED_ACCOUNT_SINGLE_USE_USED,
+  DEDICATED_TRANSFER_RECEIVED,
+  DEDICATED_TRANSFER_RECEIVED_ID,
   EVENT_VERIFICATION_VERIFIED,
   INVOICE_CAE,
   INVOICE_DNI,
@@ -125,6 +130,15 @@ import {
   PSP_TRANSFER_LIST,
   PSP_TRANSFER_OUTBOUND_COMPLETED,
   PSP_TRANSFER_OUTBOUND_PENDING,
+  RECONCILIATION_COELSA_ID,
+  RECONCILIATION_LISTED_ACCOUNT,
+  RECONCILIATION_LISTED_DEDICATED_ACCOUNT,
+  RECONCILIATION_LISTED_PAYMENT,
+  RECONCILIATION_NOT_FOUND,
+  RECONCILIATION_RECEIVED_DEDICATED_ACCOUNT,
+  RECONCILIATION_RECEIVED_PAYMENT,
+  RECONCILIATION_RETURNED_PAYMENT,
+  RECONCILIATIONS,
   REDIRECT_URI,
   SANDBOX_MERCHANT,
   SANDBOX_MERCHANT_ID,
@@ -5141,6 +5155,527 @@ for (const [args, ErrorType, message] of SIMULATE_INVALID) {
     assert.deepEqual(api.requests, []);
   });
 }
+
+// --- Conciliación -----------------------------------------------------------------------------
+
+const RECONCILIATIONS_URL = "https://api.raya.cash/v1/reconciliations";
+const RECONCILIATION_BODY = `{"coelsa_id":"${RECONCILIATION_COELSA_ID}"}`;
+// Los textos de la API: los del parámetro (publicapi/reconciliation_params.py) y los del catálogo.
+const COELSA_ID_FORMAT_MESSAGE = "coelsa_id tiene que tener 22 letras y números.";
+const COELSA_ID_DIGITS_MESSAGE =
+  "coelsa_id tiene que tener 22 letras y números: eso parece un CBU, un CVU o un número de " +
+  "operación.";
+const COELSA_ID_SANDBOX_MESSAGE =
+  "coelsa_id es de una transferencia simulada en un sandbox, no de una transferencia real.";
+const TEMPORARILY_UNAVAILABLE_MESSAGE =
+  "No pudimos procesar la request en este momento. Probá de nuevo en unos segundos.";
+const RECONCILIATION_IDEMPOTENCY_MESSAGE =
+  "no lleva Idempotency-Key, es solo una consulta (no acredita ni devuelve nada).";
+
+// La clase de listed en cada ejemplo de la referencia (null: no hay objeto).
+const RECONCILIATION_LISTED_CLASSES = {
+  listed_payment: Payment,
+  listed_account: Transfer,
+  listed_dedicated_account: DedicatedAccountTransfer,
+  received_payment: null,
+  received_dedicated_account: null,
+  returned_payment: null,
+  not_found: null,
+};
+
+test("reconciliations.create: un POST con solo coelsa_id, sin Idempotency-Key, y la Reconciliation", async () => {
+  const api = new MockAPI();
+  api.add(200, RECONCILIATION_LISTED_PAYMENT);
+  const reconciliation = await api
+    .client()
+    .reconciliations.create({ coelsa_id: RECONCILIATION_COELSA_ID });
+  assert.equal(reconciliation.constructor, Reconciliation);
+  assert.equal(reconciliation.object, "reconciliation");
+  assert.equal(reconciliation.coelsa_id, RECONCILIATION_COELSA_ID);
+  assert.deepEqual([reconciliation.status, reconciliation.destination], ["listed", "payment"]);
+  assert.deepEqual(
+    [reconciliation.dedicated_account, reconciliation.transfer, reconciliation.returned],
+    [null, null, null],
+  );
+  // Ya la registramos: listed es el pago, con su clase (el mismo de payments.retrieve).
+  const payment = reconciliation.listed;
+  assert.ok(payment instanceof Payment);
+  assert.equal(payment.id, PAYMENT_ID);
+  assert.equal(payment.status, "succeeded");
+  assert.deepEqual(payment.toJSON(), PAYMENT_SUCCEEDED);
+  assert.deepEqual(reconciliation.toJSON(), RECONCILIATION_LISTED_PAYMENT);
+  assert.equal(reconciliation.lastResponse?.httpStatus, 200);
+  assert.equal(reconciliation.lastResponse?.requestId, "req_test00000000000000000001");
+  assert.equal(reconciliation.lastResponse?.idempotencyKey, null);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.href], ["POST", RECONCILIATIONS_URL]);
+  // El COELSA ID va solo en el body: nunca en la URL.
+  assert.equal(request.url.search, "");
+  assert.equal(request.body, RECONCILIATION_BODY);
+  assert.equal(request.headers.get("content-type"), "application/json");
+  assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.match(request.headers.get("user-agent") ?? "", /^rayacash-node\/\d+\.\d+\.\d+ /);
+  assert.equal(request.headers.get("idempotency-key"), null);
+  assert.deepEqual([...request.headers.keys()].sort(), [
+    "accept",
+    "authorization",
+    "content-type",
+    "user-agent",
+  ]);
+  assert.equal(api.requests.length, 1);
+});
+
+for (const [name, fixture] of Object.entries(RECONCILIATIONS)) {
+  test(`reconciliations.create: el ejemplo ${name} de la referencia, tal cual y en su orden`, async () => {
+    const api = new MockAPI();
+    api.add(200, fixture);
+    const reconciliation = await api
+      .client()
+      .reconciliations.create({ coelsa_id: fixture.coelsa_id });
+    assert.equal(api.last.body, `{"coelsa_id":"${fixture.coelsa_id}"}`);
+    assert.equal(reconciliation.constructor, Reconciliation);
+    assert.equal(reconciliation.status, fixture.status);
+    assert.deepEqual(reconciliation.toJSON(), fixture);
+    assert.deepEqual(JSON.parse(JSON.stringify(reconciliation)), fixture);
+    assert.deepEqual(Object.keys(reconciliation), Object.keys(fixture));
+    // listed: el objeto donde quedó registrada, en su clase (sale de su object).
+    const ListedClass = RECONCILIATION_LISTED_CLASSES[name as keyof typeof RECONCILIATIONS];
+    if (ListedClass === null) {
+      assert.equal(reconciliation.listed, null);
+    } else {
+      assert.equal(reconciliation.listed?.constructor, ListedClass);
+      assert.deepEqual(reconciliation.listed?.toJSON(), fixture.listed);
+      assert.equal(reconciliation.listed?.lastResponse, null); // la respuesta es de la conciliación
+    }
+    // transfer y returned no tienen object: quedan como objetos comunes, con sus claves en orden.
+    if (fixture.transfer === null) {
+      assert.equal(reconciliation.transfer, null);
+    } else {
+      assert.equal(Object.getPrototypeOf(reconciliation.transfer), Object.prototype);
+      assert.deepEqual(Object.keys(reconciliation.transfer ?? {}), [
+        "amount",
+        "created_at",
+        "payer_name",
+      ]);
+    }
+    if (fixture.returned === null) {
+      assert.equal(reconciliation.returned, null);
+    } else {
+      assert.equal(Object.getPrototypeOf(reconciliation.returned), Object.prototype);
+      assert.deepEqual(Object.keys(reconciliation.returned ?? {}), [
+        "status",
+        "reason",
+        "returned_at",
+      ]);
+    }
+  });
+}
+
+test("reconciliations.create: received trae lo que sabemos de la transferencia y, en una cuenta dedicada, su CVU", async () => {
+  const api = new MockAPI();
+  api.add(200, RECONCILIATION_RECEIVED_PAYMENT);
+  api.add(200, RECONCILIATION_RECEIVED_DEDICATED_ACCOUNT);
+  const reconciliations = api.client().reconciliations;
+  const payment = await reconciliations.create({ coelsa_id: "M8R2T5W1Z4C7F0H3K6N9PQ" });
+  assert.deepEqual([payment.status, payment.destination], ["received", "payment"]);
+  assert.deepEqual(payment.transfer, {
+    amount: 15000,
+    created_at: "2026-10-24T14:10:52Z",
+    payer_name: "María Ejemplo",
+  });
+  assert.deepEqual(
+    [payment.dedicated_account, payment.listed, payment.returned],
+    [null, null, null],
+  );
+  // El monto llega como number, como todos los montos de la API.
+  assert.equal(typeof payment.transfer?.amount, "number");
+  const dedicated = await reconciliations.create({ coelsa_id: "H5J2K8L4M1N7P3Q9R6S0TU" });
+  assert.deepEqual(
+    [dedicated.status, dedicated.destination, dedicated.dedicated_account],
+    ["received", "dedicated_account", DEDICATED_ACCOUNT_CVU],
+  );
+  assert.deepEqual(dedicated.transfer, {
+    amount: 45000,
+    created_at: "2026-10-24T16:03:27Z",
+    payer_name: "Juan Ejemplo",
+  });
+  assert.equal(dedicated.listed, null);
+});
+
+test("reconciliations.create: listed de un depósito y de una cuenta dedicada, con su objeto", async () => {
+  const api = new MockAPI();
+  api.add(200, RECONCILIATION_LISTED_ACCOUNT);
+  api.add(200, RECONCILIATION_LISTED_DEDICATED_ACCOUNT);
+  const reconciliations = api.client().reconciliations;
+  // Un depósito a tu CVU: la Transfer de transfers.retrieve, con el COELSA ID en reference.
+  const deposit = await reconciliations.create({ coelsa_id: "K4P9W2X7M1Q8V3B6N5D0RT" });
+  assert.equal(deposit.destination, "account");
+  const transfer = deposit.listed;
+  assert.ok(transfer instanceof Transfer);
+  assert.deepEqual(
+    [transfer.direction, transfer.status, transfer.net_amount, transfer.reference],
+    ["inbound", "completed", 48169.59, deposit.coelsa_id],
+  );
+  assert.deepEqual(transfer.taxes, []); // un campo que el SDK no tipa también llega
+  // Una transferencia a una cuenta dedicada: la DedicatedAccountTransfer de los webhooks.
+  const dedicated = await reconciliations.create({ coelsa_id: "K3P8Q1T6W9Z2B5D7F4H0JM" });
+  assert.deepEqual(
+    [dedicated.destination, dedicated.dedicated_account],
+    ["dedicated_account", DEDICATED_ACCOUNT_CVU],
+  );
+  const received = dedicated.listed;
+  assert.ok(received instanceof DedicatedAccountTransfer);
+  assert.deepEqual(
+    [received.id, received.status, received.dedicated_account, received.reference],
+    [DEDICATED_TRANSFER_RECEIVED_ID, "received", DEDICATED_ACCOUNT_CVU, dedicated.coelsa_id],
+  );
+  assert.deepEqual(received.toJSON(), DEDICATED_TRANSFER_RECEIVED);
+});
+
+test("reconciliations.create: returned trae la devolución, con su estado, su motivo y cuándo", async () => {
+  const api = new MockAPI();
+  api.add(200, RECONCILIATION_RETURNED_PAYMENT);
+  const reconciliation = await api
+    .client()
+    .reconciliations.create({ coelsa_id: "Q2W8E4R6T1Y9U3I7O5P0AS" });
+  assert.deepEqual([reconciliation.status, reconciliation.destination], ["returned", "payment"]);
+  assert.deepEqual(reconciliation.returned, {
+    status: "returned",
+    reason: "expired_unpaid",
+    returned_at: "2026-10-25T15:40:03Z",
+  });
+  assert.deepEqual(reconciliation.transfer, {
+    amount: 15000,
+    created_at: "2026-10-25T15:32:18Z",
+    payer_name: "María Ejemplo",
+  });
+  assert.equal(reconciliation.listed, null);
+});
+
+test("reconciliations.create: not_found es un 200 con todo en null, no un NotFoundError", async () => {
+  const api = new MockAPI();
+  api.add(200, RECONCILIATION_NOT_FOUND);
+  const reconciliation = await api
+    .client()
+    .reconciliations.create({ coelsa_id: "Z9X8C7V6B5N4M3L2K1J0HG" });
+  assert.equal(reconciliation.constructor, Reconciliation);
+  assert.equal(reconciliation.status, "not_found");
+  assert.deepEqual(
+    [
+      reconciliation.destination,
+      reconciliation.dedicated_account,
+      reconciliation.transfer,
+      reconciliation.listed,
+      reconciliation.returned,
+    ],
+    [null, null, null, null, null],
+  );
+  assert.equal(reconciliation.lastResponse?.httpStatus, 200);
+  assert.equal(api.requests.length, 1);
+  // Sin object (no debería pasar), la clase sale de lo que esperaba el método.
+  const { object: _object, ...withoutObject } = RECONCILIATION_NOT_FOUND;
+  api.add(200, withoutObject);
+  const fallback = await api
+    .client()
+    .reconciliations.create({ coelsa_id: "Z9X8C7V6B5N4M3L2K1J0HG" });
+  assert.equal(fallback.constructor, Reconciliation);
+});
+
+test("reconciliations.create: un status, un destination o un motivo que el SDK no conoce pasan tal cual", async () => {
+  // Son strings abiertos: la API puede sumar valores.
+  const api = new MockAPI();
+  api.add(200, {
+    ...RECONCILIATION_RETURNED_PAYMENT,
+    status: "otro_estado",
+    destination: "otro_destino",
+    returned: { status: "otra_cosa", reason: "otro_motivo", returned_at: null },
+    campo_nuevo: { object: "algo_nuevo", x: 1 },
+  });
+  const reconciliation = await api
+    .client()
+    .reconciliations.create({ coelsa_id: "Q2W8E4R6T1Y9U3I7O5P0AS" });
+  assert.equal(reconciliation.constructor, Reconciliation);
+  assert.deepEqual(
+    [reconciliation.status, reconciliation.destination, reconciliation.returned?.reason],
+    ["otro_estado", "otro_destino", "otro_motivo"],
+  );
+  assert.equal((reconciliation.campo_nuevo as RayaObject).constructor, RayaObject);
+});
+
+const RECONCILIATION_CREATE_INVALID: Array<
+  [string, unknown[], typeof TypeError | typeof RangeError, string | RegExp]
+> = [
+  [
+    "sin parámetros",
+    [],
+    TypeError,
+    /^coelsa_id tiene que ser un string con el COELSA ID de la transferencia .*, no undefined\.$/,
+  ],
+  ["sin coelsa_id", [{}], TypeError, /, no undefined\.$/],
+  ["con coelsa_id en null", [{ coelsa_id: null }], TypeError, /, no null\.$/],
+  [
+    "con un coelsa_id que es un número",
+    [{ coelsa_id: 4729 }],
+    TypeError,
+    "coelsa_id tiene que ser un string con el COELSA ID de la transferencia (22 letras y números, " +
+      'como "M8R2T5W1Z4C7F0H3K6N9PQ"), no number.',
+  ],
+  ["con un coelsa_id que es un bigint", [{ coelsa_id: 4729n }], TypeError, /, no bigint\.$/],
+  ["con un coelsa_id que es un array", [{ coelsa_id: ["M8R2"] }], TypeError, /, no un array\.$/],
+  [
+    "con la Reconciliation entera en coelsa_id",
+    [{ coelsa_id: Reconciliation.constructFrom(RECONCILIATION_NOT_FOUND) }],
+    TypeError,
+    /, no Reconciliation\.$/,
+  ],
+  [
+    "con el COELSA ID suelto, sin el objeto",
+    [RECONCILIATION_COELSA_ID],
+    TypeError,
+    "reconciliations.create recibe un objeto con sus parámetros (coelsa_id).",
+  ],
+  [
+    "con un parámetro que no existe",
+    [{ coelsa_id: RECONCILIATION_COELSA_ID, amount: 15000 }],
+    TypeError,
+    'reconciliations.create no acepta "amount": los parámetros son coelsa_id.',
+  ],
+  [
+    "con el nombre del dashboard (id_coelsa)",
+    [{ id_coelsa: RECONCILIATION_COELSA_ID }],
+    TypeError,
+    'reconciliations.create no acepta "id_coelsa": los parámetros son coelsa_id.',
+  ],
+  [
+    "con la idempotencyKey entre los parámetros",
+    [{ coelsa_id: RECONCILIATION_COELSA_ID, idempotencyKey: "k" }],
+    TypeError,
+    `reconciliations.create no acepta idempotencyKey entre los parámetros: ${RECONCILIATION_IDEMPOTENCY_MESSAGE}`,
+  ],
+  [
+    "con idempotency_key entre los parámetros",
+    [{ coelsa_id: RECONCILIATION_COELSA_ID, idempotency_key: "k" }],
+    TypeError,
+    `reconciliations.create no acepta idempotency_key entre los parámetros: ${RECONCILIATION_IDEMPOTENCY_MESSAGE}`,
+  ],
+  [
+    "con la idempotencyKey en las opciones",
+    [{ coelsa_id: RECONCILIATION_COELSA_ID }, { idempotencyKey: "k" }],
+    RangeError,
+    `reconciliations.create no acepta idempotencyKey en las opciones: ${RECONCILIATION_IDEMPOTENCY_MESSAGE}`,
+  ],
+  [
+    "con idempotency_key en las opciones",
+    [{ coelsa_id: RECONCILIATION_COELSA_ID }, { idempotency_key: "k" }],
+    TypeError,
+    /^options no acepta "idempotency_key" \(¿quisiste decir idempotencyKey\?\)/,
+  ],
+  [
+    "con opciones que no son un objeto",
+    [{ coelsa_id: RECONCILIATION_COELSA_ID }, "rápido"],
+    TypeError,
+    /^options tiene que ser un objeto/,
+  ],
+  [
+    "con un timeout inválido",
+    [{ coelsa_id: RECONCILIATION_COELSA_ID }, { timeout: -1 }],
+    RangeError,
+    "timeout tiene que ser un número de milisegundos mayor que 0.",
+  ],
+];
+
+for (const [label, args, ErrorType, message] of RECONCILIATION_CREATE_INVALID) {
+  test(`reconciliations.create valida antes de mandar: ${label}`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().reconciliations as any;
+    const error = await rejection(untyped.create(...args));
+    assert.equal(error.constructor, ErrorType);
+    if (typeof message === "string") assert.equal(error.message, message);
+    else assert.match(error.message, message);
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("reconciliations.create: el formato lo valida la API, con el COELSA ID tal como lo pasaste", async () => {
+  const api = new MockAPI();
+  const reconciliations = api.client().reconciliations;
+  // Con espacios y en minúsculas viaja igual: la API los saca y lo pasa a mayúsculas.
+  api.add(200, RECONCILIATION_LISTED_PAYMENT);
+  const spaced = await reconciliations.create({ coelsa_id: " m8r2 t5w1 z4c7 f0h3 k6n9 pq " });
+  assert.equal(api.last.body, '{"coelsa_id":" m8r2 t5w1 z4c7 f0h3 k6n9 pq "}');
+  assert.equal(spaced.coelsa_id, RECONCILIATION_COELSA_ID); // vuelve normalizado
+  // Lo que no es un COELSA ID: el 400 de la API, con el campo en data.field y su texto.
+  for (const [value, json, message] of [
+    ["", '""', COELSA_ID_FORMAT_MESSAGE],
+    ["M8R2T5W1Z4C7", '"M8R2T5W1Z4C7"', COELSA_ID_FORMAT_MESSAGE],
+    ["M8R2T5W1Z4C7F0H3K6N9PÑ", '"M8R2T5W1Z4C7F0H3K6N9P\\u00d1"', COELSA_ID_FORMAT_MESSAGE],
+    ["0000123322813466534007", '"0000123322813466534007"', COELSA_ID_DIGITS_MESSAGE],
+    ["SBX-7K2M9Q4W1R8T3Y6U5I0P", '"SBX-7K2M9Q4W1R8T3Y6U5I0P"', COELSA_ID_SANDBOX_MESSAGE],
+  ] as const) {
+    api.addError(400, "PARAMETER_INVALID", message, { field: "coelsa_id" });
+    const error = await rejection(reconciliations.create({ coelsa_id: value }));
+    assert.ok(error instanceof InvalidRequestError);
+    assert.equal(error.code, "PARAMETER_INVALID");
+    assert.equal(error.param, "coelsa_id");
+    assert.equal(error.message, message);
+    assert.equal(error.idempotencyKey, null);
+    assert.equal(api.last.body, `{"coelsa_id":${json}}`);
+  }
+  assert.equal(api.requests.length, 6); // los 4xx no se reintentan
+});
+
+test("reconciliations.create reintenta un corte y un 503 corto, siempre sin Idempotency-Key", async () => {
+  // Una consulta: reintentarla no cambia nada, como cualquier 503 con un Retry-After de 60 s o menos.
+  const api = new MockAPI();
+  api.failWith(networkError("ECONNRESET"));
+  api.addError(503, "BANK_UNAVAILABLE", BANK_UNAVAILABLE_MESSAGE, null, {
+    headers: { "Retry-After": "5" },
+  });
+  api.add(200, RECONCILIATION_RECEIVED_PAYMENT);
+  const reconciliation = await api
+    .client()
+    .reconciliations.create({ coelsa_id: RECONCILIATION_COELSA_ID });
+  assert.equal(reconciliation.status, "received");
+  assert.equal(api.requests.length, 3);
+  for (const request of api.requests) {
+    assert.equal(request.headers.get("idempotency-key"), null);
+    assert.equal(request.body, RECONCILIATION_BODY);
+  }
+  assert.deepEqual(isolation.sleeps, [0.5, 5]); // el corte, con backoff; el 503, lo que pidió
+  assert.equal(reconciliation.lastResponse?.idempotencyKey, null);
+  // Sin reintentos, el corte sale como APIConnectionError, sin una clave para reintentar.
+  api.failWith(networkError("ECONNRESET"));
+  const cut = await rejection(
+    api
+      .client()
+      .reconciliations.create({ coelsa_id: RECONCILIATION_COELSA_ID }, { maxNetworkRetries: 0 }),
+  );
+  assert.ok(cut instanceof APIConnectionError);
+  assert.equal(cut.code, "NETWORK_ERROR");
+  assert.equal(cut.idempotencyKey, null);
+  assert.doesNotMatch(cut.message, /Idempotency-Key/);
+});
+
+test("reconciliations.create: si no pudimos consultarla, APIError con BANK_UNAVAILABLE o TEMPORARILY_UNAVAILABLE", async () => {
+  const api = new MockAPI();
+  for (let index = 0; index < 3; index += 1) {
+    api.addError(503, "BANK_UNAVAILABLE", BANK_UNAVAILABLE_MESSAGE, null, {
+      headers: { "Retry-After": "5" },
+    });
+  }
+  let error = await rejection(
+    api.client().reconciliations.create({ coelsa_id: RECONCILIATION_COELSA_ID }),
+  );
+  assert.ok(error instanceof APIError);
+  assert.equal(error.code, "BANK_UNAVAILABLE");
+  assert.equal(error.httpStatus, 503);
+  assert.equal(error.message, BANK_UNAVAILABLE_MESSAGE);
+  assert.equal(error.retryAfter, 5);
+  assert.equal(error.idempotencyKey, null);
+  assert.equal(api.requests.length, 3); // 2 reintentos, como en cualquier 503
+  // El presupuesto de la consulta: TEMPORARILY_UNAVAILABLE, también con Retry-After 5.
+  api.addError(503, "TEMPORARILY_UNAVAILABLE", TEMPORARILY_UNAVAILABLE_MESSAGE, null, {
+    headers: { "Retry-After": "5" },
+  });
+  error = await rejection(
+    api
+      .client()
+      .reconciliations.create({ coelsa_id: RECONCILIATION_COELSA_ID }, { maxNetworkRetries: 0 }),
+  );
+  assert.ok(error instanceof APIError);
+  assert.equal(error.code, "TEMPORARILY_UNAVAILABLE");
+  assert.equal(error.retryAfter, 5);
+  assert.equal(api.requests.length, 4);
+});
+
+test("reconciliations.create: con una clave de prueba, SANDBOX_NOT_SUPPORTED en la misma URL", async () => {
+  const api = new MockAPI();
+  api.addError(
+    403,
+    "SANDBOX_NOT_SUPPORTED",
+    "Este endpoint todavía no está disponible en un sandbox.",
+  );
+  const error = await rejection(
+    api.client(SANDBOX_SECRET_KEY).reconciliations.create({ coelsa_id: RECONCILIATION_COELSA_ID }),
+  );
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "SANDBOX_NOT_SUPPORTED");
+  assert.deepEqual(
+    [api.last.method, api.last.url.href, api.last.headers.get("authorization")],
+    ["POST", RECONCILIATIONS_URL, `Bearer ${SANDBOX_SECRET_KEY}`],
+  );
+  assert.equal(api.last.headers.get("idempotency-key"), null);
+  assert.equal(api.requests.length, 1); // los 4xx no se reintentan
+});
+
+test("reconciliations.create: el tope de consultas (429 con un Retry-After largo) y la API sin habilitar", async () => {
+  const api = new MockAPI();
+  api.addError(
+    429,
+    "RATE_LIMITED",
+    "Hiciste demasiadas requests. Esperá unos segundos y probá de nuevo.",
+    null,
+    { headers: { "Retry-After": "600" } },
+  );
+  api.addError(
+    403,
+    "API_NOT_ENABLED",
+    "La API todavía no está habilitada para tu cuenta. Escribinos a soporte@raya.cash.",
+  );
+  const reconciliations = api.client().reconciliations;
+  let error = await rejection(reconciliations.create({ coelsa_id: RECONCILIATION_COELSA_ID }));
+  assert.ok(error instanceof RateLimitError);
+  assert.equal(error.retryAfter, 600);
+  assert.equal(error.idempotencyKey, null);
+  error = await rejection(reconciliations.create({ coelsa_id: RECONCILIATION_COELSA_ID }));
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "API_NOT_ENABLED");
+  assert.equal(api.requests.length, 2); // más de 60 s y los 403: el SDK no reintenta
+});
+
+test("reconciliations.create: una API sin el endpoint todavía responde 404 y no se reintenta", async () => {
+  // El 404 de una ruta que no existe, en JSON o en HTML.
+  const api = new MockAPI();
+  api.addError(404, "NOT_FOUND", "No encontramos esa ruta. Revisá la URL.");
+  api.add(404, null, {
+    headers: { "Content-Type": "text/html" },
+    text: "<h1>Not Found</h1>",
+  });
+  const reconciliations = api.client().reconciliations;
+  let error = await rejection(reconciliations.create({ coelsa_id: RECONCILIATION_COELSA_ID }));
+  assert.ok(error instanceof NotFoundError);
+  assert.equal(error.code, "NOT_FOUND");
+  error = await rejection(reconciliations.create({ coelsa_id: RECONCILIATION_COELSA_ID }));
+  assert.ok(error instanceof NotFoundError);
+  assert.equal(error.code, "INVALID_RESPONSE");
+  assert.equal(error.httpStatus, 404);
+  assert.equal(api.requests.length, 2);
+});
+
+test("reconciliations.create: las opciones que sí acepta (apiKey, timeout y maxNetworkRetries)", async () => {
+  const api = new MockAPI();
+  api.add(200, RECONCILIATION_NOT_FOUND);
+  await api
+    .client()
+    .reconciliations.create(
+      { coelsa_id: "Z9X8C7V6B5N4M3L2K1J0HG" },
+      { apiKey: OTHER_KEY, timeout: 5_000, maxNetworkRetries: 0 },
+    );
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  assert.equal(api.last.headers.get("idempotency-key"), null);
+  assert.deepEqual(isolation.timeouts, [5_000]);
+  // undefined y null en las opciones son como no pasarlas.
+  api.add(200, RECONCILIATION_NOT_FOUND);
+  await api
+    .client()
+    .reconciliations.create(
+      { coelsa_id: "Z9X8C7V6B5N4M3L2K1J0HG" },
+      { apiKey: undefined, timeout: undefined },
+    );
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(api.requests.length, 2);
+});
 
 // Los JSON que vuelca identity/tests_e2e.py de la API (con IDN_FIXTURES_DIR definido): las fixtures
 // tienen que tener las mismas claves, a todos los niveles. Solo corre si la variable está definida.

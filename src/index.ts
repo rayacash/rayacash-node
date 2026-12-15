@@ -30,6 +30,13 @@
 //   const account = await client.dedicatedAccounts.create({ amount: 45000 }, { idempotencyKey });
 //   console.log(account.cvu, account.alias);
 //
+// Conciliación (consultar por su COELSA ID una transferencia que te hicieron; es solo una
+// consulta, sin Idempotency-Key): listed si ya la registramos, con el objeto en listed (antes de
+// entregar, mirá su status):
+//
+//   const reconciliation = await client.reconciliations.create({ coelsa_id });
+//   console.log(reconciliation.status, reconciliation.listed?.id);
+//
 // Raya Connect, apps y cuentas conectadas (cobrar a nombre de otra cuenta, con tu comisión):
 //
 //   const token = await client.oauth.token({ client_id, client_secret, code, redirect_uri });
@@ -189,6 +196,17 @@ export type {
 export type { PspTransferDirection, PspTransferStatus } from "./pspTransfer.ts";
 export { PspTransfer } from "./pspTransfer.ts";
 export { RayaObject } from "./rayaObject.ts";
+export type {
+  ReconciliationDestination,
+  ReconciliationReturnReason,
+  ReconciliationReturnStatus,
+  ReconciliationStatus,
+} from "./reconciliation.ts";
+export { Reconciliation } from "./reconciliation.ts";
+export type {
+  ReconciliationCreateParams,
+  ReconciliationService,
+} from "./reconciliationService.ts";
 export type {
   ConnectPayoutCreateOptions,
   InvoiceCreateOptions,

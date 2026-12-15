@@ -12,6 +12,7 @@ import { OAuthService } from "./oauthService.ts";
 import { PaymentService } from "./paymentService.ts";
 import { PspService } from "./pspService.ts";
 import type { RayaObject } from "./rayaObject.ts";
+import { ReconciliationService } from "./reconciliationService.ts";
 import { type PostRequestOptions, validateOptions } from "./requestOptions.ts";
 import {
   APIRequestor,
@@ -162,6 +163,10 @@ function splitArguments(
  * Con `client.dedicatedAccounts` (y tu clave secreta) le das a cada cliente que te paga un CVU
  * fijo: lo que llega a su CVU se suma a tu saldo como un cobro y te lo avisamos por webhook.
  *
+ * Con `client.reconciliations` (y tu clave secreta) consultás, por su COELSA ID, una transferencia
+ * que te hicieron: si ya la registramos, si la recibimos y el aviso está por llegar o si no existe.
+ * Es solo una consulta: no acredita ni devuelve nada.
+ *
  * Para cobrar a nombre de una cuenta que conectó tu app, el cliente se arma con su access_token
  * (`new RayaClient(token.access_token)`): `client.connect.orders` y `client.users` usan ese token;
  * `client.oauth.token()` lo consigue y no necesita clave. `client.connect.payouts` sale de tu
@@ -190,6 +195,11 @@ export class RayaClient {
    * secreta y solo en tu cuenta real).
    */
   readonly dedicatedAccounts: DedicatedAccountService;
+  /**
+   * Conciliación: `reconciliations.create`, para consultar por su COELSA ID una transferencia que
+   * te hicieron (con tu clave secreta y solo en tu cuenta real).
+   */
+  readonly reconciliations: ReconciliationService;
   /** Canjear el `code` de una cuenta que conectó tu app por su access_token. */
   readonly oauth: OAuthService;
   /** Los datos de la cuenta conectada (con su access_token). */
@@ -265,6 +275,7 @@ export class RayaClient {
     this.transfers = new TransferService(this.#requestor);
     this.payments = new PaymentService(this.#requestor);
     this.dedicatedAccounts = new DedicatedAccountService(this.#requestor);
+    this.reconciliations = new ReconciliationService(this.#requestor);
     this.oauth = new OAuthService(this.#requestor);
     this.users = new UserService(this.#requestor);
     this.connect = new ConnectService(this.#requestor);

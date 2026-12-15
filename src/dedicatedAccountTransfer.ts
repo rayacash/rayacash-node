@@ -22,13 +22,16 @@ export type DedicatedAccountTransferReturnReason =
 /**
  * Una transferencia a una cuenta dedicada: llega en los webhooks
  * `dedicated_account.transfer_received` (la aceptamos: se sumó a tu saldo como un cobro) y
- * `dedicated_account.transfer_returned` (la devolvimos a quien la hizo).
+ * `dedicated_account.transfer_returned` (la devolvimos a quien la hizo), y en el `listed` de una
+ * conciliación (`client.reconciliations.create`, desde la 1.7.0).
  *
- * La API no tiene un endpoint para leerlas ni listarlas: los webhooks son el registro de lo que
- * aceptamos y devolvemos. Guardalas por su `id` (`dat_…`), que es la clave para deduplicar: el
- * mismo evento puede llegar más de una vez. No aparecen en `client.transfers.list()` ni emiten
- * `transfer.*` ni `payment.*`. Si alguien te dice que transfirió a una cuenta dedicada y no tenés
- * su evento, escribinos a soporte@raya.cash con el CVU, la fecha y el monto.
+ * La API no tiene un endpoint para leerlas por su `id` ni para listarlas: los webhooks son el
+ * registro de lo que aceptamos y devolvemos. Guardalas por su `id` (`dat_…`), que es la clave para
+ * deduplicar: el mismo evento puede llegar más de una vez. No aparecen en
+ * `client.transfers.list()` ni emiten `transfer.*` ni `payment.*`. Si alguien te dice que
+ * transfirió a una cuenta dedicada y no tenés su evento, consultala con
+ * `client.reconciliations.create`; si no la encontramos, escribinos a soporte@raya.cash con el
+ * CVU, la fecha y el monto.
  */
 export class DedicatedAccountTransfer extends RayaObject {
   static override readonly OBJECT_NAME = "dedicated_account.transfer";
