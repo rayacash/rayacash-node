@@ -79,7 +79,13 @@ export class RayaError extends Error {
 
 /** No llegó respuesta: timeout o corte (`code` es `TIMEOUT` o `NETWORK_ERROR`). */
 export class APIConnectionError extends RayaError {
-  /** Si se puede reintentar sin riesgo: los POST siempre llevan Idempotency-Key. */
+  /**
+   * Si se puede reintentar sin riesgo. Los POST llevan Idempotency-Key, así que nunca se ejecutan
+   * dos veces. Los tres que no la llevan tampoco, cada uno por lo suyo: el `code` de `oauth.token`
+   * se canjea una sola vez, simular de nuevo un pago de prueba
+   * (`testHelpers.payments.simulateTransfer`) responde `PAYMENT_NOT_PENDING` y una conciliación
+   * (`reconciliations.create`) solo consulta.
+   */
   shouldRetry: boolean;
 
   constructor(message?: string | null, options: RayaErrorOptions & { shouldRetry?: boolean } = {}) {

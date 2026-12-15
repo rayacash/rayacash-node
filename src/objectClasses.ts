@@ -19,5 +19,6 @@ import "./pspCustomer.ts";
 import "./pspCustomerBalance.ts";
 import "./pspDocumentRequest.ts";
 import "./pspTransfer.ts";
+import "./reconciliation.ts";
 import "./transfer.ts";
 import "./user.ts";

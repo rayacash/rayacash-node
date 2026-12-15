@@ -2,6 +2,20 @@
 
 Los cambios de cada versión de `rayacash` publicada en [npm](https://www.npmjs.com/package/rayacash). Sigue [semver](https://semver.org/lang/es/): los cambios incompatibles solo llegan en una versión mayor (`2.0.0`), y los anotamos acá.
 
+## 1.7.0
+
+Conciliación: consultá por su COELSA ID una transferencia que te hicieron (por ejemplo, cuando alguien te dice que te transfirió y no te llegó el webhook). Te decimos si ya la registramos, si la recibimos y el aviso está por llegar, si llegó y ningún pago la tomó (normalmente se la devolvemos a quien la hizo), si no figura como acreditada, si la tenemos que revisar o si no hay una transferencia a tu cuenta con ese COELSA ID. Es solo una consulta: no acredita ni devuelve nada.
+
+- `client.reconciliations.create(params, options?)` (`POST /v1/reconciliations`) manda un body con solo `coelsa_id`, como lo pasaste (los espacios y las minúsculas no importan), y vuelve `200` con una `Reconciliation`, también cuando no la encontramos (`status: "not_found"`, nunca un `NotFoundError`). El COELSA ID va solo en el body, nunca en la URL. No lleva Idempotency-Key: pasar `idempotencyKey` falla sin mandar nada (`TypeError` entre los parámetros, `RangeError` en las opciones), como en `testHelpers.payments.simulateTransfer`, y en TypeScript sus opciones son `RequestOptions`.
+- En el estilo global: `Reconciliation.create(…)`.
+- Clase nueva, registrada por su `object`: `Reconciliation` (`reconciliation`, 8 claves y sin `id`: no se guarda nada), con `coelsa_id` (sin espacios y en mayúsculas: el mismo identificador que el `reference` de una `Transfer` o de una `DedicatedAccountTransfer`), `status` (`listed`, `received`, `returned`, `not_credited`, `support` o `not_found`), `destination` (`account`, `payment`, `dedicated_account` o `null`), `dedicated_account` (el CVU de la cuenta dedicada, o `null`), `transfer` (`Reconciliation.Transfer`, con `amount`, `created_at` y `payer_name`), `listed` (el `Payment`, la `Transfer` o la `DedicatedAccountTransfer` en la que ya quedó registrada, cada uno en su clase, o `null`; antes de entregar, mirá su `status`) y `returned` (`Reconciliation.Returned`, con `status`, `reason` y `returned_at`). Una `received` de hace más de 24 h llega como `support`. En TypeScript, `status`, `destination` y los dos de `returned` son strings abiertos: autocompletan los valores conocidos y aceptan otros, porque pueden sumarse.
+- Tipos nuevos: `ReconciliationService`, `ReconciliationCreateParams`, `ReconciliationStatus`, `ReconciliationDestination`, `ReconciliationReturnStatus` y `ReconciliationReturnReason`.
+- Sin mandar nada fallan un `coelsa_id` que falta o que no es un string, un parámetro desconocido (también `id_coelsa`, el nombre del dashboard) y la `idempotencyKey`. El formato del COELSA ID lo valida la API: `InvalidRequestError` con `code === "PARAMETER_INVALID"` y `error.param` en `coelsa_id`.
+- Errores: ninguno nuevo, así que el catálogo sigue en 70 códigos. Si no pudimos consultarla, `APIError` con `code === "BANK_UNAVAILABLE"` o `code === "TEMPORARILY_UNAVAILABLE"`.
+- Todavía no está en el sandbox: con la clave secreta de prueba, `reconciliations.create` responde `PermissionDeniedError` con `code === "SANDBOX_NOT_SUPPORTED"`.
+- README: sección «Conciliación», después de «Cuentas dedicadas» (el ejemplo, el método, los seis estados con qué hacer en cada uno, el webhook que llega después de `received`, la regla de las 24 h y los errores), `reconciliations.create` entre los POST sin Idempotency-Key de «Idempotencia», la conciliación entre lo que todavía no está en el «Sandbox», `payer_name` en «Seguridad» y el ejemplo `examples/conciliar-una-transferencia.mjs`.
+- Sin cambios incompatibles: lo de la 1.6.2 sigue igual.
+
 ## 1.6.2
 
 Cuentas dedicadas: vuelve el alias elegido. La 1.6.1 sacó `alias` de crear una cuenta dedicada, pero la API lo vuelve a aceptar, así que esta versión lo devuelve: todo queda como en la 1.6.0.

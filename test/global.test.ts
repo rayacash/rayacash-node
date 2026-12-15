@@ -23,6 +23,7 @@ import {
   PspCustomer,
   PspCustomerBalance,
   PspTransfer,
+  Reconciliation,
   setAppInfo,
   Transfer,
   User,
@@ -88,6 +89,9 @@ import {
   PSP_TRANSFER_INBOUND,
   PSP_TRANSFER_LIST,
   PSP_TRANSFER_OUTBOUND_PENDING,
+  RECONCILIATION_COELSA_ID,
+  RECONCILIATION_LISTED_PAYMENT,
+  RECONCILIATION_NOT_FOUND,
   REDIRECT_URI,
   SANDBOX_ORDER_ID,
   SANDBOX_ORDER_SUCCEEDED,
@@ -1150,6 +1154,80 @@ test("DedicatedAccount lee RAYA_SECRET_KEY, la apiKey de la llamada pisa la glob
   delete process.env.RAYA_SECRET_KEY;
   config.apiKey = null;
   const error = await rejection(DedicatedAccount.create({ amount: 45000 }));
+  assert.ok(error instanceof AuthenticationError);
+  assert.equal(error.code, "API_KEY_MISSING");
+  assert.equal(api.requests.length, 2);
+});
+
+// --- Conciliación -----------------------------------------------------------------------------
+
+test("Conciliación: Reconciliation.create, con la clave secreta y sin Idempotency-Key", async () => {
+  const api = globalAPI();
+  api.add(200, RECONCILIATION_LISTED_PAYMENT);
+  const reconciliation = await Reconciliation.create({ coelsa_id: RECONCILIATION_COELSA_ID });
+  assert.equal(reconciliation.constructor, Reconciliation);
+  assert.equal(reconciliation.status, "listed");
+  assert.ok(reconciliation.listed instanceof Payment);
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.body],
+    ["POST", "/v1/reconciliations", `{"coelsa_id":"${RECONCILIATION_COELSA_ID}"}`],
+  );
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(api.last.headers.get("idempotency-key"), null);
+  assert.equal(reconciliation.lastResponse?.idempotencyKey, null);
+  // El pago de listed usa la configuración global: su reembolso va con config.apiKey.
+  api.add(200, PAYMENT_REFUNDED);
+  const refunded = await reconciliation.listed.refund();
+  assert.equal(refunded.status, "refunded");
+  assert.equal(api.last.url.pathname, `/v1/payments/${PAYMENT_ID}/refund`);
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(api.requests.length, 2);
+});
+
+test("Conciliación: el listed de client.reconciliations usa el cliente del que vino", async () => {
+  const globalApi = globalAPI();
+  const otherApi = new MockAPI();
+  const client = otherApi.client(OTHER_KEY);
+  otherApi.add(200, RECONCILIATION_LISTED_PAYMENT);
+  const reconciliation = await client.reconciliations.create({
+    coelsa_id: RECONCILIATION_COELSA_ID,
+  });
+  const payment = reconciliation.listed;
+  assert.ok(payment instanceof Payment);
+  otherApi.add(200, PAYMENT_REFUNDED);
+  await payment.refund({ idempotencyKey: "reembolso-1" });
+  assert.equal(otherApi.last.url.pathname, `/v1/payments/${PAYMENT_ID}/refund`);
+  assert.equal(otherApi.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  assert.equal(otherApi.last.headers.get("idempotency-key"), "reembolso-1");
+  assert.deepEqual(globalApi.requests, []);
+});
+
+test("Reconciliation.create tampoco acepta idempotencyKey, lee RAYA_SECRET_KEY y, sin clave, no manda nada", async () => {
+  const api = new MockAPI();
+  config.fetch = api.fetch;
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const untyped = Reconciliation as any;
+  config.apiKey = TEST_KEY;
+  let error = await rejection(
+    untyped.create({ coelsa_id: RECONCILIATION_COELSA_ID }, { idempotencyKey: "k" }),
+  );
+  assert.ok(error instanceof RangeError);
+  assert.match(error.message, /^reconciliations\.create no acepta idempotencyKey en las opciones/);
+  error = await rejection(untyped.create({ coelsa_id: 4729 }));
+  assert.ok(error instanceof TypeError);
+  assert.match(error.message, /^coelsa_id tiene que ser un string/);
+  assert.deepEqual(api.requests, []);
+  // Sin config.apiKey, la de RAYA_SECRET_KEY; la apiKey de la llamada pisa las dos.
+  config.apiKey = null;
+  process.env.RAYA_SECRET_KEY = OTHER_KEY;
+  api.add(200, RECONCILIATION_NOT_FOUND);
+  await Reconciliation.create({ coelsa_id: "Z9X8C7V6B5N4M3L2K1J0HG" });
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  api.add(200, RECONCILIATION_NOT_FOUND);
+  await Reconciliation.create({ coelsa_id: "Z9X8C7V6B5N4M3L2K1J0HG" }, { apiKey: TEST_KEY });
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  delete process.env.RAYA_SECRET_KEY;
+  error = await rejection(Reconciliation.create({ coelsa_id: RECONCILIATION_COELSA_ID }));
   assert.ok(error instanceof AuthenticationError);
   assert.equal(error.code, "API_KEY_MISSING");
   assert.equal(api.requests.length, 2);

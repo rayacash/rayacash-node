@@ -52,6 +52,7 @@ import {
   PspCustomer as GlobalPspCustomer,
   PspDocumentRequest as GlobalPspDocumentRequest,
   PspTransfer as GlobalPspTransfer,
+  Reconciliation as GlobalReconciliation,
   Transfer as GlobalTransfer,
   User as GlobalUser,
   type IdentityService,
@@ -116,6 +117,14 @@ import {
   type RayaError,
   type RayaObject,
   type RayaResponse,
+  type Reconciliation,
+  type ReconciliationCreateParams,
+  type ReconciliationDestination,
+  type ReconciliationReturnReason,
+  type ReconciliationReturnStatus,
+  type ReconciliationService,
+  type ReconciliationStatus,
+  type RequestOptions,
   type SandboxHelpersService,
   type SandboxPaymentHelpersService,
   type Transfer,
@@ -305,6 +314,65 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   ).is<DedicatedAccount>();
   check(await account.close()).is<DedicatedAccount>();
   check(await account.close({ idempotencyKey: "k" })).is<DedicatedAccount>();
+
+  // Conciliación (1.7.0): con tu clave secreta, solo en tu cuenta real, y sin Idempotency-Key (las
+  // opciones son RequestOptions: no llevan idempotencyKey).
+  check(client.reconciliations).is<ReconciliationService>();
+  check<ReconciliationCreateParams>().is<{ coelsa_id: string }>();
+  const reconciliation = await client.reconciliations.create({
+    coelsa_id: "M8R2T5W1Z4C7F0H3K6N9PQ",
+  });
+  check(reconciliation).is<Reconciliation>();
+  check(reconciliation.lastResponse).is<RayaResponse | null>();
+  check(reconciliation.object).is<"reconciliation">();
+  check(reconciliation.coelsa_id).is<string>();
+  check(reconciliation.status).is<ReconciliationStatus>();
+  check(reconciliation.destination).is<ReconciliationDestination | null>();
+  check(reconciliation.dedicated_account).is<string | null>();
+  check(reconciliation.transfer).is<Reconciliation.Transfer | null>();
+  check(reconciliation.listed).is<Payment | Transfer | DedicatedAccountTransfer | null>();
+  check(reconciliation.returned).is<Reconciliation.Returned | null>();
+  check<Reconciliation.Transfer["amount"]>().is<number | null>();
+  check<Reconciliation.Transfer["created_at"]>().is<string | null>();
+  check<Reconciliation.Transfer["payer_name"]>().is<string | null>();
+  check<Reconciliation.Returned["status"]>().is<ReconciliationReturnStatus>();
+  check<Reconciliation.Returned["reason"]>().is<ReconciliationReturnReason | null>();
+  check<Reconciliation.Returned["returned_at"]>().is<string | null>();
+  // Los cuatro son strings abiertos: los conocidos se autocompletan y cualquier otro string vale.
+  check<ReconciliationStatus>().is<
+    "listed" | "received" | "returned" | "not_credited" | "support" | "not_found" | (string & {})
+  >();
+  check<ReconciliationStatus>("otro_estado");
+  check<ReconciliationDestination>().is<
+    "account" | "payment" | "dedicated_account" | (string & {})
+  >();
+  check<ReconciliationDestination>("otro_destino");
+  check<ReconciliationReturnStatus>().is<
+    "returning" | "returned" | "review" | "closed" | (string & {})
+  >();
+  check<ReconciliationReturnReason>().is<
+    "no_payment" | "expired_unpaid" | "canceled" | "paid" | "failed" | "refunded" | (string & {})
+  >();
+  check<ReconciliationReturnReason>("otro_motivo");
+  // listed se distingue con instanceof o con su object.
+  const listed = reconciliation.listed;
+  if (listed instanceof GlobalPayment) check(listed).is<Payment>();
+  if (listed instanceof GlobalTransfer) check(listed).is<Transfer>();
+  if (listed instanceof GlobalDedicatedAccountTransfer)
+    check(listed).is<DedicatedAccountTransfer>();
+  if (listed?.object === "payment") check(listed).is<Payment>();
+  if (listed?.object === "transfer") check(listed).is<Transfer>();
+  if (listed?.object === "dedicated_account.transfer") check(listed).is<DedicatedAccountTransfer>();
+  if (listed instanceof GlobalPayment) check(await listed.refund()).is<Payment>();
+  const reconciliationOptions: RequestOptions = {
+    apiKey: "k",
+    timeout: 5_000,
+    maxNetworkRetries: 0,
+  };
+  check(
+    await client.reconciliations.create({ coelsa_id: "x" }, reconciliationOptions),
+  ).is<Reconciliation>();
+  check(await client.reconciliations.create({ coelsa_id: "x" }, {})).is<Reconciliation>();
 
   // Raya Connect.
   const token = await client.oauth.token({
@@ -1090,6 +1158,24 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   await client.dedicatedAccounts.retrieve();
   // @ts-expect-error: closed_by es un string abierto, pero un string (no un boolean).
   check<DedicatedAccountClosedBy>(true);
+  // @ts-expect-error: la conciliación no lleva Idempotency-Key.
+  await client.reconciliations.create({ coelsa_id: "x" }, { idempotencyKey: "k" });
+  // @ts-expect-error: ni entre los parámetros.
+  await client.reconciliations.create({ coelsa_id: "x", idempotencyKey: "k" });
+  // @ts-expect-error: coelsa_id es obligatorio.
+  await client.reconciliations.create({});
+  // @ts-expect-error: los parámetros son obligatorios.
+  await client.reconciliations.create();
+  // @ts-expect-error: el COELSA ID es un string.
+  await client.reconciliations.create({ coelsa_id: 4729 });
+  // @ts-expect-error: el nombre es el de la API (coelsa_id), no el del dashboard (id_coelsa).
+  await client.reconciliations.create({ id_coelsa: "x" });
+  // @ts-expect-error: el único parámetro es coelsa_id.
+  await client.reconciliations.create({ coelsa_id: "x", amount: 15000 });
+  // @ts-expect-error: va en un objeto, no suelto.
+  await client.reconciliations.create("M8R2T5W1Z4C7F0H3K6N9PQ");
+  // @ts-expect-error: status es un string abierto, pero un string.
+  check<ReconciliationStatus>(1);
 }
 
 export async function globalStyle(): Promise<void> {
@@ -1254,6 +1340,18 @@ export async function globalStyle(): Promise<void> {
   await GlobalDedicatedAccount.close();
   // @ts-expect-error: tampoco en el estilo global: los GET no llevan idempotencyKey.
   await GlobalDedicatedAccount.retrieve(dedicated.cvu, { idempotencyKey: "k" });
+
+  // Conciliación: Reconciliation.create, sin Idempotency-Key.
+  const reconciliation = await GlobalReconciliation.create({ coelsa_id: "M8R2T5W1Z4C7F0H3K6N9PQ" });
+  check(reconciliation).is<Reconciliation>();
+  check(
+    await GlobalReconciliation.create({ coelsa_id: "x" }, { timeout: 5_000 }),
+  ).is<Reconciliation>();
+  check(GlobalReconciliation.constructFrom({ object: "reconciliation" })).is<Reconciliation>();
+  // @ts-expect-error: tampoco en el estilo global: la conciliación no lleva Idempotency-Key.
+  await GlobalReconciliation.create({ coelsa_id: "x" }, { idempotencyKey: "k" });
+  // @ts-expect-error: tampoco en el estilo global: coelsa_id es obligatorio.
+  await GlobalReconciliation.create();
 }
 
 // Los nombres de la 1.1.0, deprecados hasta la 2.0.0: el código escrito para la 1.1.0 tiene que

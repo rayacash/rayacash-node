@@ -21,6 +21,7 @@ import {
   PspDocumentRequest,
   PspTransfer,
   RayaObject,
+  Reconciliation,
   Transfer,
   User,
 } from "../src/index.ts";
@@ -86,6 +87,14 @@ import {
   PSP_TRANSFER_INBOUND,
   PSP_TRANSFER_LIST,
   PSP_TRANSFER_OUTBOUND_PENDING,
+  RECONCILIATION_LISTED_ACCOUNT,
+  RECONCILIATION_LISTED_DEDICATED_ACCOUNT,
+  RECONCILIATION_LISTED_PAYMENT,
+  RECONCILIATION_NOT_FOUND,
+  RECONCILIATION_RECEIVED_DEDICATED_ACCOUNT,
+  RECONCILIATION_RECEIVED_PAYMENT,
+  RECONCILIATION_RETURNED_PAYMENT,
+  RECONCILIATIONS,
   SANDBOX_ACCESS_TOKEN,
   SANDBOX_ORDER_SUCCEEDED,
   SANDBOX_PAYMENT_SUCCEEDED,
@@ -1191,6 +1200,171 @@ test("DedicatedAccount.constructFrom y DedicatedAccountTransfer.constructFrom ar
   assert.equal(transfer.constructor, DedicatedAccountTransfer);
   assert.equal(transfer.payer?.name, "Juan Ejemplo");
   assert.equal(transfer.lastResponse, null);
+});
+
+// --- Conciliación -----------------------------------------------------------------------------
+
+// Las 8 claves de una conciliación, en el orden de la API: sin id (no se guarda nada), con object
+// primero.
+const RECONCILIATION_KEYS = [
+  "object",
+  "coelsa_id",
+  "status",
+  "destination",
+  "dedicated_account",
+  "transfer",
+  "listed",
+  "returned",
+];
+
+test("una conciliación es su clase, con sus 8 claves en el orden de la API", () => {
+  assert.equal(Reconciliation.OBJECT_NAME, "reconciliation");
+  assert.equal(RECONCILIATION_KEYS.length, 8);
+  for (const fixture of Object.values(RECONCILIATIONS)) {
+    assert.deepEqual(Object.keys(fixture), RECONCILIATION_KEYS);
+    const reconciliation = convert(fixture);
+    assert.equal(reconciliation.constructor, Reconciliation);
+    assert.equal(reconciliation instanceof RayaObject, true); // sin assert.ok: achicaría el any
+    assert.equal(reconciliation.id, undefined);
+    assert.deepEqual(JSON.parse(JSON.stringify(reconciliation)), fixture);
+    assert.deepEqual(reconciliation.toJSON(), fixture);
+    assert.deepEqual(Object.keys(reconciliation), RECONCILIATION_KEYS);
+    assert.match(reconciliation.coelsa_id, /^[A-Z0-9]{22}$/);
+  }
+});
+
+test("listed es el objeto donde ya está la transferencia, en su clase: Payment, Transfer o DedicatedAccountTransfer", () => {
+  for (const [fixture, cls] of [
+    [RECONCILIATION_LISTED_PAYMENT, Payment],
+    [RECONCILIATION_LISTED_ACCOUNT, Transfer],
+    [RECONCILIATION_LISTED_DEDICATED_ACCOUNT, DedicatedAccountTransfer],
+  ] as const) {
+    const reconciliation = convert(fixture);
+    assert.equal(reconciliation.status, "listed");
+    assert.equal(reconciliation.listed.constructor, cls);
+    assert.deepEqual(reconciliation.listed.toJSON(), fixture.listed);
+    assert.deepEqual(Object.keys(reconciliation.listed), Object.keys(fixture.listed));
+    // Sus sub-objetos quedan como siempre: la metadata (y lo demás sin object), plano.
+    if ("metadata" in fixture.listed) {
+      assert.equal(Object.getPrototypeOf(reconciliation.listed.metadata), Object.prototype);
+    }
+    assert.deepEqual([reconciliation.transfer, reconciliation.returned], [null, null]);
+  }
+  // Son los mismos objetos de los demás ejemplos de la referencia: el pago pagado, la
+  // transferencia aceptada por una cuenta dedicada y el depósito (con taxes, que suma la API).
+  assert.deepEqual(RECONCILIATION_LISTED_PAYMENT.listed, PAYMENT_SUCCEEDED);
+  assert.deepEqual(
+    Object.keys(RECONCILIATION_LISTED_PAYMENT.listed),
+    Object.keys(PAYMENT_SUCCEEDED),
+  );
+  assert.deepEqual(RECONCILIATION_LISTED_DEDICATED_ACCOUNT.listed, DEDICATED_TRANSFER_RECEIVED);
+  assert.deepEqual(
+    Object.keys(RECONCILIATION_LISTED_DEDICATED_ACCOUNT.listed),
+    Object.keys(DEDICATED_TRANSFER_RECEIVED),
+  );
+  const { taxes, ...deposit } = RECONCILIATION_LISTED_ACCOUNT.listed;
+  assert.deepEqual(taxes, []);
+  assert.deepEqual(deposit, TRANSFER_INBOUND);
+  // El COELSA ID es el reference de la Transfer y de la DedicatedAccountTransfer.
+  for (const fixture of [RECONCILIATION_LISTED_ACCOUNT, RECONCILIATION_LISTED_DEDICATED_ACCOUNT]) {
+    assert.equal(fixture.listed.reference, fixture.coelsa_id);
+  }
+  // En una cuenta dedicada, dedicated_account es el CVU de su cuenta, también en el objeto.
+  const dedicated = convert(RECONCILIATION_LISTED_DEDICATED_ACCOUNT);
+  assert.equal(dedicated.dedicated_account, DEDICATED_ACCOUNT_CVU);
+  assert.equal(dedicated.listed.dedicated_account, DEDICATED_ACCOUNT_CVU);
+});
+
+test("transfer y returned no tienen object: quedan como objetos comunes", () => {
+  for (const fixture of [
+    RECONCILIATION_RECEIVED_PAYMENT,
+    RECONCILIATION_RECEIVED_DEDICATED_ACCOUNT,
+    RECONCILIATION_RETURNED_PAYMENT,
+  ]) {
+    const reconciliation = convert(fixture);
+    assert.equal(Object.getPrototypeOf(reconciliation.transfer), Object.prototype);
+    assert.deepEqual(Object.keys(reconciliation.transfer), ["amount", "created_at", "payer_name"]);
+    assert.equal(typeof reconciliation.transfer.amount, "number");
+    assert.equal(reconciliation.listed, null);
+  }
+  const returned = convert(RECONCILIATION_RETURNED_PAYMENT);
+  assert.equal(Object.getPrototypeOf(returned.returned), Object.prototype);
+  assert.deepEqual(Object.keys(returned.returned), ["status", "reason", "returned_at"]);
+  assert.deepEqual(
+    [returned.returned.status, returned.returned.reason, returned.returned.returned_at],
+    ["returned", "expired_unpaid", "2026-10-25T15:40:03Z"],
+  );
+  // Cada dato de la transferencia puede llegar en null (no lo pudimos leer).
+  const unreadable = convert({
+    ...RECONCILIATION_RECEIVED_PAYMENT,
+    status: "support",
+    transfer: { amount: null, created_at: null, payer_name: null },
+  });
+  assert.deepEqual(unreadable.transfer, { amount: null, created_at: null, payer_name: null });
+});
+
+test("not_found trae todo en null salvo object, coelsa_id y status", () => {
+  const reconciliation = convert(RECONCILIATION_NOT_FOUND);
+  assert.equal(reconciliation.constructor, Reconciliation);
+  assert.deepEqual(
+    RECONCILIATION_KEYS.slice(3).map((key) => reconciliation[key]),
+    [null, null, null, null, null],
+  );
+  assert.deepEqual(
+    [reconciliation.object, reconciliation.coelsa_id, reconciliation.status],
+    ["reconciliation", "Z9X8C7V6B5N4M3L2K1J0HG", "not_found"],
+  );
+});
+
+test("una conciliación conserva los campos y los valores que el SDK no conoce", () => {
+  const reconciliation = convert({
+    ...RECONCILIATION_LISTED_ACCOUNT,
+    status: "otro_estado",
+    destination: "otro_destino",
+    campo_nuevo: "x",
+    otro: [{ object: "algo_nuevo", x: 2 }],
+  });
+  assert.equal(reconciliation.constructor, Reconciliation);
+  assert.deepEqual(
+    [reconciliation.status, reconciliation.destination],
+    ["otro_estado", "otro_destino"],
+  );
+  assert.equal(reconciliation.campo_nuevo, "x");
+  assert.equal(reconciliation.otro[0].constructor, RayaObject);
+  assert.deepEqual(Object.keys(reconciliation), [...RECONCILIATION_KEYS, "campo_nuevo", "otro"]);
+  // Un listed con un object que el SDK no conoce (o con uno que conoce de otro producto) es su
+  // clase o RayaObject: listed sale siempre de su object.
+  const unknown = convert({
+    ...RECONCILIATION_LISTED_PAYMENT,
+    listed: { object: "algo_nuevo", id: "x" },
+  });
+  assert.equal(unknown.listed.constructor, RayaObject);
+  const order = convert({ ...RECONCILIATION_LISTED_PAYMENT, listed: ORDER_SUCCEEDED });
+  assert.equal(order.listed.constructor, ConnectOrder);
+  // listed en null también en listed: está registrada, pero sin un objeto en esta API.
+  const bare = convert({ ...RECONCILIATION_LISTED_ACCOUNT, listed: null });
+  assert.deepEqual([bare.status, bare.listed], ["listed", null]);
+});
+
+test("console.log de una conciliación muestra la clase y los campos, no el cliente ni la respuesta", () => {
+  const shown = util.inspect(convert(RECONCILIATION_RECEIVED_PAYMENT));
+  assert.ok(shown.startsWith("Reconciliation {"));
+  assert.match(shown, /coelsa_id: 'M8R2T5W1Z4C7F0H3K6N9PQ'/);
+  assert.doesNotMatch(shown, /lastResponse|requestor/);
+});
+
+test("Reconciliation.constructFrom arma la conciliación (y su listed) sin respuesta HTTP", () => {
+  const reconciliation = Reconciliation.constructFrom(RECONCILIATION_LISTED_PAYMENT);
+  assert.equal(reconciliation.constructor, Reconciliation);
+  assert.equal(reconciliation.lastResponse, null);
+  assert.ok(reconciliation.listed instanceof Payment);
+  assert.equal(reconciliation.listed.lastResponse, null);
+  // Sin object, constructFrom igual arma la clase que lo llama.
+  assert.equal(
+    Reconciliation.constructFrom({ coelsa_id: "Z9X8C7V6B5N4M3L2K1J0HG", status: "not_found" })
+      .constructor,
+    Reconciliation,
+  );
 });
 
 // --- Sandbox ----------------------------------------------------------------------------------
