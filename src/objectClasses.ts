@@ -14,6 +14,8 @@ import "./listObject.ts";
 import "./merchant.ts";
 import "./oauthToken.ts";
 import "./payment.ts";
+import "./paymentLink.ts";
+import "./product.ts";
 import "./pspBalance.ts";
 import "./pspCustomer.ts";
 import "./pspCustomerBalance.ts";

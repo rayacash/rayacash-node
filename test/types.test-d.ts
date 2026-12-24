@@ -48,6 +48,8 @@ import {
   Merchant as GlobalMerchant,
   OAuth as GlobalOAuth,
   Payment as GlobalPayment,
+  PaymentLink as GlobalPaymentLink,
+  Product as GlobalProduct,
   PspBalance as GlobalPspBalance,
   PspCustomer as GlobalPspCustomer,
   PspDocumentRequest as GlobalPspDocumentRequest,
@@ -87,7 +89,25 @@ import {
   type OAuthTokenOptions,
   type Payment,
   type PaymentCreateParams,
+  type PaymentLink,
+  type PaymentLinkAfterPaymentParams,
+  type PaymentLinkCollectParams,
+  type PaymentLinkCreateParams,
+  type PaymentLinkItemParams,
+  type PaymentLinkListParams,
+  type PaymentLinkListPaymentsParams,
+  type PaymentLinkPromotionParams,
+  type PaymentLinkService,
+  type PaymentLinkStatus,
+  type PaymentLinkUpdateParams,
   type PaymentSimulateTransferParams,
+  type PaymentStatus,
+  type Product,
+  type ProductCreateParams,
+  type ProductListParams,
+  type ProductService,
+  type ProductStatus,
+  type ProductUpdateParams,
   type PspBalance,
   type PspBalanceService,
   type PspCustomer,
@@ -177,6 +197,7 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   check(await client.payments.refund("id", { idempotencyKey: "r" })).is<Payment>();
   check(await payment.refund()).is<Payment>();
   check(await client.rawRequest("get", "/v1/balance")).is<RayaObject>();
+  check(await client.rawRequest("delete", "/v1/payment_links/plink_x")).is<RayaObject>();
   // merchant: el id de un merchant (o null). Puede faltar en un pago de antes de que la API lo
   // sumara, como Event.livemode.
   check<typeof payment.merchant>().is<string | null | undefined>();
@@ -250,6 +271,194 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   check(await merchant.reactivate({ idempotencyKey: "k" })).is<Merchant>();
   check(await client.payments.create({ amount: 15000, merchant: merchant.id })).is<Payment>();
 
+  // Productos (1.8.0): lo que vendés en tus links de pago.
+  check(client.products).is<ProductService>();
+  check<ProductCreateParams["name"]>().is<string>();
+  check<ProductCreateParams["unit_price"]>().is<Amount>();
+  check<ProductCreateParams["description"]>().is<string | null | undefined>();
+  check<ProductCreateParams["image_url"]>().is<string | null | undefined>();
+  check<ProductUpdateParams["name"]>().is<string | null | undefined>();
+  check<ProductUpdateParams["unit_price"]>().is<Amount | null | undefined>();
+  check<ProductUpdateParams["description"]>().is<string | null | undefined>();
+  check<ProductUpdateParams["image_url"]>().is<string | null | undefined>();
+  check<ProductUpdateParams["status"]>().is<ProductStatus | null | undefined>();
+  check<ProductListParams["status"]>().is<ProductStatus | null | undefined>();
+  check<ProductStatus>().is<"active" | "archived">();
+  const productParams: ProductCreateParams = {
+    name: "Remera negra",
+    unit_price: "15000.50",
+    description: "Algodón peinado, talle único.",
+    image_url: "https://tienda.example.com/remera-negra.jpg",
+  };
+  const product = await client.products.create(productParams, { idempotencyKey: "k" });
+  check(product).is<Product>();
+  check(product.lastResponse).is<RayaResponse | null>();
+  check(product.id).is<string>();
+  check(product.object).is<"product">();
+  check(product.status).is<ProductStatus>();
+  check(product.name).is<string>();
+  check(product.description).is<string | null>();
+  check(product.unit_price).is<number>();
+  check(product.currency).is<"ARS">();
+  check(product.image_url).is<string | null>();
+  check(product.created_at).is<string>();
+  check(product.archived_at).is<string | null>();
+  check(await client.products.create({ name: "Remera", unit_price: 15000n })).is<Product>();
+  check(await client.products.retrieve("prod_x", { timeout: 5_000 })).is<Product>();
+  const productFilters: ProductListParams = { status: "archived", limit: 100, cursor: "c1" };
+  const products = await client.products.list(productFilters);
+  check(products).is<ListObject<Product>>();
+  for (const item of products) check(item).is<Product>();
+  for await (const item of products.autoPagingIter()) check(item).is<Product>();
+  check(await client.products.list()).is<ListObject<Product>>();
+  // "" borra description e image_url; status lo archiva o lo vuelve a activar.
+  const productChanges: ProductUpdateParams = {
+    unit_price: 16500,
+    description: "",
+    image_url: "",
+    status: "archived",
+  };
+  check(await client.products.update("prod_x", productChanges)).is<Product>();
+  check(await client.products.update("prod_x", {}, { idempotencyKey: "k" })).is<Product>();
+  check(await product.update({ status: "active" })).is<Product>();
+  check(await product.update({ unit_price: null }, { idempotencyKey: "k" })).is<Product>();
+
+  // Links de pago (1.8.0): los crea, los comparte por su checkout_url y los elimina.
+  check(client.paymentLinks).is<PaymentLinkService>();
+  check<PaymentLinkCreateParams["items"]>().is<PaymentLinkItemParams[] | null | undefined>();
+  check<PaymentLinkCreateParams["title"]>().is<string | null | undefined>();
+  check<PaymentLinkCreateParams["open_amount"]>().is<boolean | null | undefined>();
+  check<PaymentLinkCreateParams["promotion"]>().is<PaymentLinkPromotionParams | null | undefined>();
+  check<PaymentLinkCreateParams["recurring"]>().is<boolean | null | undefined>();
+  check<PaymentLinkCreateParams["max_quantity"]>().is<number | null | undefined>();
+  check<PaymentLinkCreateParams["max_payments"]>().is<number | null | undefined>();
+  check<PaymentLinkCreateParams["collect"]>().is<PaymentLinkCollectParams | null | undefined>();
+  check<PaymentLinkCreateParams["after_payment"]>().is<
+    PaymentLinkAfterPaymentParams | null | undefined
+  >();
+  check<PaymentLinkUpdateParams["title"]>().is<string | null | undefined>();
+  check<PaymentLinkUpdateParams["max_quantity"]>().is<number | null | undefined>();
+  // "" le saca el tope: un number, "" o null (que no cambia nada).
+  check<PaymentLinkUpdateParams["max_payments"]>().is<number | "" | null | undefined>();
+  check<PaymentLinkUpdateParams["collect"]>().is<PaymentLinkCollectParams | null | undefined>();
+  check<PaymentLinkUpdateParams["after_payment"]>().is<
+    PaymentLinkAfterPaymentParams | null | undefined
+  >();
+  check<PaymentLinkUpdateParams["status"]>().is<PaymentLinkStatus | null | undefined>();
+  check<PaymentLinkListParams["status"]>().is<PaymentLinkStatus | null | undefined>();
+  check<PaymentLinkListPaymentsParams["status"]>().is<PaymentStatus | null | undefined>();
+  check<PaymentLinkStatus>().is<"active" | "inactive">();
+  const linkParams: PaymentLinkCreateParams = {
+    items: [
+      { product: product.id },
+      { name: "Envío", unit_price: "1500.50", description: "A todo el país" },
+    ],
+    title: "Remeras",
+    promotion: { buy: 3, pay: 2, name: "3x2" },
+    recurring: false,
+    max_quantity: 6,
+    max_payments: 100,
+    collect: { email: true, dni: true, dni_each: false, phone: true, address: null },
+    after_payment: { type: "message", message: "¡Gracias!" },
+  };
+  const link = await client.paymentLinks.create(linkParams, { idempotencyKey: "k" });
+  check(link).is<PaymentLink>();
+  check(link.lastResponse).is<RayaResponse | null>();
+  check(link.id).is<string>();
+  check(link.object).is<"payment_link">();
+  check(link.status).is<PaymentLinkStatus>();
+  check(link.title).is<string>();
+  check(link.checkout_url).is<string>();
+  check(link.open_amount).is<boolean>();
+  check(link.items).is<PaymentLink.Item[]>();
+  check(link.items[0]).is<PaymentLink.Item>();
+  check(link.items[0]?.product).is<string | null>();
+  check(link.currency).is<"ARS">();
+  check(link.promotion).is<PaymentLink.Promotion | null>();
+  check(link.recurring).is<boolean>();
+  check(link.max_quantity).is<number>();
+  check(link.max_payments).is<number | null>();
+  check(link.collect).is<PaymentLink.Collect>();
+  check(link.after_payment).is<PaymentLink.AfterPayment>();
+  check(link.sold_out).is<boolean>();
+  check(link.paid_count).is<number>();
+  check(link.paid_amount).is<number>();
+  check(link.created_at).is<string>();
+  check(link.deactivated_at).is<string | null>();
+  check<PaymentLink.Item["id"]>().is<string>();
+  check<PaymentLink.Item["product"]>().is<string | null>();
+  check<PaymentLink.Item["name"]>().is<string>();
+  check<PaymentLink.Item["description"]>().is<string | null>();
+  check<PaymentLink.Item["unit_price"]>().is<number>();
+  check<PaymentLink.Item["image_url"]>().is<string | null>();
+  check<keyof PaymentLink.Collect>().is<"email" | "dni" | "dni_each" | "phone" | "address">();
+  check<PaymentLink.Collect["dni_each"]>().is<boolean>();
+  check<PaymentLink.Promotion["name"]>().is<string>();
+  check<PaymentLink.Promotion["buy"]>().is<number>();
+  check<PaymentLink.Promotion["pay"]>().is<number>();
+  check<PaymentLink.AfterPayment["type"]>().is<"message" | "redirect">();
+  check<PaymentLink.AfterPayment["message"]>().is<string | null>();
+  check<PaymentLink.AfterPayment["url"]>().is<string | null>();
+  // Una lista armada antes, con los dos tipos de ítem, también vale (sin anotar el tipo).
+  const mixedItems = [{ product: "prod_x" }, { name: "Envío", unit_price: 1500 }];
+  check(await client.paymentLinks.create({ items: mixedItems })).is<PaymentLink>();
+  // Los datos de un link que ya tenés sirven para crear otro.
+  check(
+    await client.paymentLinks.create({
+      items: mixedItems,
+      promotion: link.promotion,
+      collect: link.collect,
+    }),
+  ).is<PaymentLink>();
+  // Un link por pedido, uno de monto abierto y uno que manda a tu sitio.
+  check(
+    await client.paymentLinks.create({
+      items: [{ name: "Pedido 1042", unit_price: 48500.5 }],
+      max_quantity: 1,
+      max_payments: 1,
+      after_payment: { type: "redirect", url: "https://tienda.example.com/pedidos/1042" },
+    }),
+  ).is<PaymentLink>();
+  check(
+    await client.paymentLinks.create({ title: "Donación", open_amount: true }),
+  ).is<PaymentLink>();
+  check(await client.paymentLinks.retrieve("plink_x")).is<PaymentLink>();
+  const linkFilters: PaymentLinkListParams = { status: "inactive", limit: 100, cursor: "c1" };
+  const links = await client.paymentLinks.list(linkFilters);
+  check(links).is<ListObject<PaymentLink>>();
+  for (const item of links) check(item).is<PaymentLink>();
+  for await (const item of links.autoPagingIter()) check(item).is<PaymentLink>();
+  check(await links.nextPage()).is<ListObject<PaymentLink>>();
+  check(await client.paymentLinks.list()).is<ListObject<PaymentLink>>();
+  const linkChanges: PaymentLinkUpdateParams = {
+    title: "Remeras de verano",
+    max_quantity: 4,
+    max_payments: "",
+    collect: { phone: false },
+    after_payment: { type: "message" },
+    status: "active",
+  };
+  check(await client.paymentLinks.update("plink_x", linkChanges)).is<PaymentLink>();
+  check(
+    await client.paymentLinks.update("plink_x", { max_payments: 100 }, { idempotencyKey: "k" }),
+  ).is<PaymentLink>();
+  check(await client.paymentLinks.delete("plink_x")).is<PaymentLink>();
+  check(
+    await client.paymentLinks.delete("plink_x", { timeout: 5_000, maxNetworkRetries: 0 }),
+  ).is<PaymentLink>();
+  const linkPaymentFilters: PaymentLinkListPaymentsParams = { status: "succeeded", limit: 100 };
+  const linkPayments = await client.paymentLinks.listPayments("plink_x", linkPaymentFilters);
+  check(linkPayments).is<ListObject<Payment>>();
+  for await (const item of linkPayments.autoPagingIter()) check(item).is<Payment>();
+  check(await client.paymentLinks.listPayments("plink_x")).is<ListObject<Payment>>();
+  check(await link.update({ status: "active" }, { idempotencyKey: "k" })).is<PaymentLink>();
+  check(await link.delete()).is<PaymentLink>();
+  check(await link.delete({ timeout: 5_000 })).is<PaymentLink>();
+  check(await link.listPayments()).is<ListObject<Payment>>();
+  check(await link.listPayments({ status: "refunded" }, { timeout: 5_000 })).is<
+    ListObject<Payment>
+  >();
+
   // Cuentas dedicadas (1.6.0): con tu clave secreta, solo en tu cuenta real. Todo es opcional al
   // crear y la cuenta se identifica por su cvu (un string).
   check(client.dedicatedAccounts).is<DedicatedAccountService>();
@@ -282,11 +491,14 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   check(account.external_reference).is<string | null>();
   check(account.metadata).is<Record<string, string>>();
   check(account.created_at).is<string>();
+  check(account.expires_at).is<string | null>();
   check(account.closed_at).is<string | null>();
   check(account.closed_by).is<DedicatedAccountClosedBy | null>();
   // status y closed_by son strings abiertos: los conocidos se autocompletan y cualquier otro
   // string también vale.
-  check<DedicatedAccountClosedBy>().is<"account" | "raya" | "single_use" | (string & {})>();
+  check<DedicatedAccountClosedBy>().is<
+    "account" | "raya" | "single_use" | "expired" | (string & {})
+  >();
   check<DedicatedAccountClosedBy>("single_use");
   check<DedicatedAccountClosedBy>("otro_motivo");
   check<DedicatedAccountStatus>().is<"active" | "closed" | (string & {})>();
@@ -1130,6 +1342,95 @@ export async function clientStyle(client: RayaClient): Promise<void> {
   await client.payments.merchants.list({}, { idempotencyKey: "k" });
   // @ts-expect-error: el id es un string.
   await client.payments.merchants.retrieve(1234);
+  // @ts-expect-error: unit_price es obligatorio.
+  await client.products.create({ name: "Remera negra" });
+  // @ts-expect-error: name es obligatorio.
+  await client.products.create({ unit_price: 15000 });
+  // @ts-expect-error: unit_price no acepta booleans.
+  await client.products.create({ name: "Remera negra", unit_price: true });
+  // @ts-expect-error: el status no se elige al crear.
+  await client.products.create({ ...productParams, status: "active" });
+  // @ts-expect-error: va en las opciones, no en los parámetros.
+  await client.products.create({ ...productParams, idempotencyKey: "k" });
+  // @ts-expect-error: update necesita los parámetros ({} no cambia nada).
+  await client.products.update("prod_x");
+  // @ts-expect-error: inactive es de los links: un producto se archiva.
+  await client.products.update("prod_x", { status: "inactive" });
+  // @ts-expect-error: la moneda es siempre ARS: no se manda.
+  await client.products.update("prod_x", { currency: "ARS" });
+  // @ts-expect-error: los productos no se eliminan: se archivan con status.
+  await client.products.delete("prod_x");
+  // @ts-expect-error: el id es un string, no el Product entero.
+  await client.products.retrieve(product);
+  // @ts-expect-error: los GET no llevan idempotencyKey.
+  await client.products.retrieve("prod_x", { idempotencyKey: "k" });
+  // @ts-expect-error: los GET no llevan idempotencyKey.
+  await client.products.list({}, { idempotencyKey: "k" });
+  // @ts-expect-error: product es el id (un string), no el Product entero.
+  await client.paymentLinks.create({ items: [{ product }] });
+  // @ts-expect-error: un ítem lleva product, o name y unit_price.
+  await client.paymentLinks.create({ items: [{}] });
+  // @ts-expect-error: nunca las dos cosas: el nombre es el del producto.
+  await client.paymentLinks.create({ items: [{ product: "prod_x", name: "Remera" }] });
+  // @ts-expect-error: un ítem suelto lleva unit_price.
+  await client.paymentLinks.create({ items: [{ name: "Pedido 1042" }] });
+  // @ts-expect-error: unit_price no acepta booleans.
+  await client.paymentLinks.create({ items: [{ name: "Pedido 1042", unit_price: true }] });
+  // @ts-expect-error: la cantidad la elige quien paga.
+  await client.paymentLinks.create({ items: [{ product: "prod_x", quantity: 2 }] });
+  // @ts-expect-error: items es una lista.
+  await client.paymentLinks.create({ items: { product: "prod_x" } });
+  // @ts-expect-error: una promoción lleva buy y pay.
+  await client.paymentLinks.create({ items: mixedItems, promotion: { buy: 3 } });
+  // @ts-expect-error: collect es un objeto de booleans.
+  await client.paymentLinks.create({ items: mixedItems, collect: { email: "sí" } });
+  // @ts-expect-error: no hay otros datos para pedir.
+  await client.paymentLinks.create({ items: mixedItems, collect: { cuit: true } });
+  // @ts-expect-error: redirect lleva url.
+  await client.paymentLinks.create({ items: mixedItems, after_payment: { type: "redirect" } });
+  // @ts-expect-error: after_payment lleva type.
+  await client.paymentLinks.create({ items: mixedItems, after_payment: { message: "¡Gracias!" } });
+  await client.paymentLinks.create({
+    items: mixedItems,
+    // @ts-expect-error: url solo va con redirect.
+    after_payment: { type: "message", url: "https://tienda.example.com/gracias" },
+  });
+  // @ts-expect-error: "" saca el tope de uno que ya existe: al crear, no lo mandes.
+  await client.paymentLinks.create({ items: mixedItems, max_payments: "" });
+  // @ts-expect-error: va en las opciones, no en los parámetros.
+  await client.paymentLinks.create({ items: mixedItems, idempotencyKey: "k" });
+  // @ts-expect-error: update necesita los parámetros ({} no cambia nada).
+  await client.paymentLinks.update("plink_x");
+  // @ts-expect-error: los ítems no se cambian: creá un link nuevo.
+  await client.paymentLinks.update("plink_x", { items: mixedItems });
+  // @ts-expect-error: la promoción no se cambia: creá un link nuevo.
+  await client.paymentLinks.update("plink_x", { promotion: { buy: 3, pay: 2 } });
+  // @ts-expect-error: recurring no se cambia: creá un link nuevo.
+  await client.paymentLinks.update("plink_x", { recurring: true });
+  // @ts-expect-error: open_amount no se cambia: creá un link nuevo.
+  await client.paymentLinks.update("plink_x", { open_amount: true });
+  // @ts-expect-error: max_payments es un number o "" (sin tope), no otro texto.
+  await client.paymentLinks.update("plink_x", { max_payments: "100" });
+  // @ts-expect-error: archived es de los productos: un link queda inactive.
+  await client.paymentLinks.update("plink_x", { status: "archived" });
+  // @ts-expect-error: un DELETE no lleva Idempotency-Key: se puede repetir sin ella.
+  await client.paymentLinks.delete("plink_x", { idempotencyKey: "k" });
+  // @ts-expect-error: tampoco desde la instancia.
+  await link.delete({ idempotencyKey: "k" });
+  // @ts-expect-error: el id es un string, no el PaymentLink entero.
+  await client.paymentLinks.delete(link);
+  // @ts-expect-error: el id es obligatorio.
+  await client.paymentLinks.delete();
+  // @ts-expect-error: los GET no llevan idempotencyKey.
+  await client.paymentLinks.retrieve("plink_x", { idempotencyKey: "k" });
+  // @ts-expect-error: los GET no llevan idempotencyKey.
+  await client.paymentLinks.list({}, { idempotencyKey: "k" });
+  // @ts-expect-error: los GET no llevan idempotencyKey.
+  await client.paymentLinks.listPayments("plink_x", {}, { idempotencyKey: "k" });
+  // @ts-expect-error: active es de los links: los pagos tienen sus estados.
+  await client.paymentLinks.listPayments("plink_x", { status: "active" });
+  // @ts-expect-error: el id va primero.
+  await client.paymentLinks.listPayments({ status: "succeeded" });
   // @ts-expect-error: el cvu es un string (como número perdería los ceros de adelante).
   await client.dedicatedAccounts.retrieve(Number(account.cvu));
   // @ts-expect-error: el cvu es un string, no la DedicatedAccount entera.
@@ -1316,6 +1617,39 @@ export async function globalStyle(): Promise<void> {
   await GlobalMerchant.update({ descriptor: "PANADERIA" });
   // @ts-expect-error: tampoco en el estilo global: los GET no llevan idempotencyKey.
   await GlobalMerchant.retrieve("mch_x", { idempotencyKey: "k" });
+
+  // Links de pago: los estáticos llevan el id primero; los de la instancia, no.
+  const product = await GlobalProduct.create(
+    { name: "Remera negra", unit_price: 15000 },
+    { idempotencyKey: "k" },
+  );
+  check(product).is<Product>();
+  check(await GlobalProduct.retrieve("prod_x")).is<Product>();
+  check(await GlobalProduct.list({ status: "active" })).is<ListObject<Product>>();
+  check(await GlobalProduct.list()).is<ListObject<Product>>();
+  check(await GlobalProduct.update("prod_x", { image_url: "" })).is<Product>();
+  check(await product.update({ status: "archived" })).is<Product>();
+  check(GlobalProduct.constructFrom({ object: "product" })).is<Product>();
+  const link = await GlobalPaymentLink.create({ items: [{ product: product.id }] });
+  check(link).is<PaymentLink>();
+  check(await GlobalPaymentLink.retrieve(link.id)).is<PaymentLink>();
+  check(await GlobalPaymentLink.list({ status: "active" })).is<ListObject<PaymentLink>>();
+  check(await GlobalPaymentLink.list()).is<ListObject<PaymentLink>>();
+  check(await GlobalPaymentLink.update(link.id, { max_payments: "" })).is<PaymentLink>();
+  check(await GlobalPaymentLink.delete(link.id)).is<PaymentLink>();
+  check(await GlobalPaymentLink.delete(link.id, { timeout: 5_000 })).is<PaymentLink>();
+  check(await GlobalPaymentLink.listPayments(link.id)).is<ListObject<Payment>>();
+  check(await GlobalPaymentLink.listPayments(link.id, { status: "succeeded" })).is<
+    ListObject<Payment>
+  >();
+  check(await link.delete()).is<PaymentLink>();
+  check(GlobalPaymentLink.constructFrom({ object: "payment_link" })).is<PaymentLink>();
+  // @ts-expect-error: el estático necesita el id.
+  await GlobalPaymentLink.delete();
+  // @ts-expect-error: tampoco en el estilo global: un DELETE no lleva Idempotency-Key.
+  await GlobalPaymentLink.delete("plink_x", { idempotencyKey: "k" });
+  // @ts-expect-error: el estático necesita el id: Product.update(id, params).
+  await GlobalProduct.update({ unit_price: 16500 });
 
   // Cuentas dedicadas: create, retrieve y close estáticos, y close() de la instancia.
   const dedicated = await GlobalDedicatedAccount.create(

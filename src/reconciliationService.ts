@@ -15,7 +15,7 @@ export interface ReconciliationCreateParams {
 const PATH = "/v1/reconciliations";
 const OBJECT = "reconciliation";
 const METHOD = "reconciliations.create";
-// El espejo de la API (publicapi/reconciliation_params.py): su único parámetro.
+// El espejo de la API: su único parámetro.
 const CREATE_PARAMS = ["coelsa_id"] as const;
 
 // La API no usa Idempotency-Key acá: es solo una consulta (no acredita ni devuelve nada), así que

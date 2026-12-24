@@ -1,4 +1,4 @@
-// Los 46 endpoints: método, ruta, query, body y headers exactos.
+// Los 56 endpoints: método, ruta, query, body y headers exactos.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 
 import {
+  type Amount,
   APIConnectionError,
   APIError,
   AuthenticationError,
@@ -30,14 +31,21 @@ import {
   OAuthToken,
   Payment,
   type PaymentCreateParams,
+  PaymentLink,
+  type PaymentLinkCreateParams,
+  type PaymentLinkUpdateParams,
   type PaymentSimulateTransferParams,
   PermissionDeniedError,
+  Product,
+  type ProductCreateParams,
+  type ProductUpdateParams,
   PspBalance,
   PspCustomer,
   PspCustomerBalance,
   type PspCustomerCreateParams,
   PspTransfer,
   RateLimitError,
+  type RayaClient,
   RayaObject,
   Reconciliation,
   Transfer,
@@ -74,6 +82,9 @@ import {
   INVOICE_REJECTED_ID,
   INVOICE_TYPE_C_ID,
   INVOICE_TYPE_C_ISSUED,
+  LINK_PAYMENT,
+  LINK_PAYMENT_METADATA,
+  linkPaymentPage,
   MERCHANT_ACTIVE,
   MERCHANT_DEACTIVATED_BY_RAYA,
   MERCHANT_ID,
@@ -93,6 +104,12 @@ import {
   ORDER_REFUNDED,
   ORDER_SUCCEEDED,
   PAYMENT_ID,
+  PAYMENT_LINK,
+  PAYMENT_LINK_ID,
+  PAYMENT_LINK_INACTIVE,
+  PAYMENT_LINK_OPEN_AMOUNT,
+  PAYMENT_LINK_ORDER,
+  PAYMENT_LINK_SUBSCRIPTION,
   PAYMENT_OPEN_PENDING,
   PAYMENT_OPEN_SUCCEEDED,
   PAYMENT_PENDING,
@@ -105,6 +122,10 @@ import {
   PAYOUT_ID,
   PAYOUT_LIST,
   PAYOUT_PENDING,
+  PRODUCT,
+  PRODUCT_ARCHIVED,
+  PRODUCT_ID,
+  PRODUCT_WITH_IMAGE,
   PSP_ACCOUNT,
   PSP_BALANCE,
   PSP_COMPANY_ID,
@@ -130,6 +151,8 @@ import {
   PSP_TRANSFER_LIST,
   PSP_TRANSFER_OUTBOUND_COMPLETED,
   PSP_TRANSFER_OUTBOUND_PENDING,
+  paymentLinkPage,
+  productPage,
   RECONCILIATION_COELSA_ID,
   RECONCILIATION_LISTED_ACCOUNT,
   RECONCILIATION_LISTED_DEDICATED_ACCOUNT,
@@ -4175,6 +4198,1352 @@ test("un mch_ del sandbox no existe en tu cuenta real: MERCHANT_NOT_FOUND", asyn
   assert.ok(error instanceof NotFoundError);
   assert.equal(error.param, "merchant");
   assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+});
+
+// --- Links de pago ----------------------------------------------------------------------------
+
+const PRODUCTS_URL = "https://api.raya.cash/v1/products";
+const LINKS_URL = "https://api.raya.cash/v1/payment_links";
+const PRODUCT_PARAMS: ProductCreateParams = { name: "Remera negra", unit_price: 15000 };
+const PRODUCT_BODY = '{"name":"Remera negra","unit_price":15000}';
+const PRODUCT_IMAGE_SOURCE = "https://tienda.example.com/remera.png";
+const LINK_PARAMS: PaymentLinkCreateParams = { items: [{ product: PRODUCT_ID }] };
+const LINK_BODY = `{"items":[{"product":"${PRODUCT_ID}"}]}`;
+// Los mensajes son los literales de la API: los del catálogo y los de los parámetros.
+const PRODUCT_NOT_FOUND_MESSAGE = "No encontramos ese producto.";
+const PAYMENT_LINK_NOT_FOUND_MESSAGE = "No encontramos ese link de pago.";
+const PRODUCT_ARCHIVED_MESSAGE = "Ese producto está archivado. Volvé a activarlo o usá otro.";
+const PAYMENT_LINKS_LIMIT_MESSAGE =
+  "Llegaste al máximo de links de pago activos. Eliminá los que ya no uses.";
+const PRODUCT_IMAGES_LIMIT_MESSAGE =
+  "Llegaste al máximo de imágenes de productos por hoy. Probá de nuevo mañana.";
+const MERCHANT_NOT_CONFIGURED_MESSAGE =
+  "Debes configurar los datos de tu negocio (industria, sitio web y descripción del producto) en " +
+  "'https://raya.cash/dashboard/settings/business' para usar este endpoint";
+const BUSINESS_NAME_REQUIRED_MESSAGE =
+  "Debes configurar tu nombre comercial en 'https://raya.cash/dashboard/settings/business' para " +
+  "usar este endpoint";
+
+// Un precio, como lo pasás y como viaja: un número JSON exacto, nunca un string ni redondeado.
+const UNIT_PRICES: Array<[Amount, string]> = [
+  [15000, "15000"],
+  [15000.5, "15000.5"],
+  ["15000.50", "15000.5"],
+  [" 48500.10 ", "48500.1"],
+  [15000n, "15000"],
+  [new FakeDecimal("48500.50"), "48500.5"],
+  // Con más de 2 decimales no se redondea: lo rechaza la API.
+  ["10.005", "10.005"],
+];
+
+test("products.create: 201, el body en el orden del contrato y una Idempotency-Key generada", async () => {
+  const api = new MockAPI();
+  api.add(201, PRODUCT);
+  const product = await api.client().products.create({
+    image_url: PRODUCT_IMAGE_SOURCE,
+    description: "Algodón peinado, talle único.",
+    unit_price: "15000.00",
+    name: "Remera negra",
+  });
+  assert.equal(product.constructor, Product);
+  assert.deepEqual(product.toJSON(), PRODUCT);
+  assert.equal(product.id, PRODUCT_ID);
+  assert.equal(product.status, "active");
+  assert.equal(product.unit_price, 15000);
+  assert.equal(product.image_url, null); // hasta que la procesamos
+  assert.equal(product.lastResponse?.httpStatus, 201);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.href], ["POST", PRODUCTS_URL]);
+  assert.equal(
+    request.body,
+    '{"name":"Remera negra","unit_price":15000,' +
+      `"description":"Algod\\u00f3n peinado, talle \\u00fanico.","image_url":"${PRODUCT_IMAGE_SOURCE}"}`,
+  );
+  assert.equal(request.headers.get("content-type"), "application/json");
+  assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  // Sin clave propia, generamos un UUID v4 para esta llamada, como en payments.create.
+  const key = request.headers.get("idempotency-key") ?? "";
+  assert.match(key, UUID_V4);
+  assert.equal(product.lastResponse?.idempotencyKey, key);
+});
+
+test("products.create con tu idempotencyKey, y sin lo que está en null", async () => {
+  const api = new MockAPI();
+  api.add(201, PRODUCT);
+  const product = await api
+    .client()
+    .products.create(
+      { ...PRODUCT_PARAMS, description: null, image_url: undefined },
+      { idempotencyKey: IDEMPOTENCY_KEY },
+    );
+  assert.equal(api.last.body, PRODUCT_BODY);
+  assert.equal(api.last.headers.get("idempotency-key"), IDEMPOTENCY_KEY);
+  assert.equal(product.lastResponse?.idempotencyKey, IDEMPOTENCY_KEY);
+});
+
+test("products.create y products.update mandan unit_price como un número exacto", async () => {
+  const api = new MockAPI();
+  const products = api.client().products;
+  for (const [unit_price, sent] of UNIT_PRICES) {
+    api.add(201, PRODUCT);
+    await products.create({ name: "Remera negra", unit_price });
+    assert.equal(api.last.body, `{"name":"Remera negra","unit_price":${sent}}`);
+    api.add(200, PRODUCT);
+    await products.update(PRODUCT_ID, { unit_price });
+    assert.equal(api.last.body, `{"unit_price":${sent}}`);
+  }
+});
+
+const PRODUCT_CREATE_NAMES = "name, unit_price, description y image_url";
+const UNIT_PRICE_TYPE =
+  "tiene que ser un número en pesos (number, string decimal, bigint o un decimal como el " +
+  "Decimal de decimal.js), no";
+
+const PRODUCT_CREATE_INVALID: Array<
+  [string, unknown, typeof TypeError | typeof RangeError, string | RegExp]
+> = [
+  [
+    "params que no son un objeto",
+    "Remera negra",
+    TypeError,
+    `products.create recibe un objeto con sus parámetros (${PRODUCT_CREATE_NAMES}).`,
+  ],
+  ["sin params", undefined, TypeError, `unit_price ${UNIT_PRICE_TYPE} undefined.`],
+  [
+    "sin unit_price",
+    { name: "Remera negra" },
+    TypeError,
+    `unit_price ${UNIT_PRICE_TYPE} undefined.`,
+  ],
+  [
+    "un unit_price en null",
+    { name: "Remera negra", unit_price: null },
+    TypeError,
+    `unit_price ${UNIT_PRICE_TYPE} null.`,
+  ],
+  [
+    "un unit_price que no es un número",
+    { name: "Remera negra", unit_price: "quince mil" },
+    RangeError,
+    'unit_price "quince mil" no es un número: usá punto decimal y nada más, como "1500.50".',
+  ],
+  [
+    "un unit_price con coma decimal",
+    { name: "Remera negra", unit_price: "15000,50" },
+    RangeError,
+    /^unit_price "15000,50" no es un número/,
+  ],
+  [
+    "un unit_price booleano",
+    { name: "Remera negra", unit_price: true },
+    TypeError,
+    "unit_price no puede ser un boolean: mandá un número en pesos, como 1500 o 1500.5.",
+  ],
+  [
+    "un unit_price que no es finito",
+    { name: "Remera negra", unit_price: Number.NaN },
+    RangeError,
+    "unit_price tiene que ser un número finito, no NaN.",
+  ],
+  [
+    "price, que se llama unit_price",
+    { name: "Remera negra", price: 15000 },
+    TypeError,
+    `products.create no acepta "price": los parámetros son ${PRODUCT_CREATE_NAMES}.`,
+  ],
+  [
+    "status, que no se elige al crear",
+    { ...PRODUCT_PARAMS, status: "active" },
+    TypeError,
+    `products.create no acepta "status": los parámetros son ${PRODUCT_CREATE_NAMES}.`,
+  ],
+  [
+    "la idempotencyKey entre los parámetros",
+    { ...PRODUCT_PARAMS, idempotencyKey: "k" },
+    TypeError,
+    /^products\.create no acepta idempotencyKey entre los parámetros: .*va en las opciones/,
+  ],
+];
+
+for (const [label, params, ErrorType, message] of PRODUCT_CREATE_INVALID) {
+  test(`products.create valida antes de mandar: ${label}`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().products as any;
+    const error = await rejection(untyped.create(params));
+    assert.equal(error.constructor, ErrorType);
+    if (typeof message === "string") assert.equal(error.message, message);
+    else assert.match(error.message, message);
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("products: lo demás lo valida la API, con el campo en error.param", async () => {
+  const api = new MockAPI();
+  const products = api.client().products;
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const untyped = products as any;
+  api.addError(400, "PARAMETER_MISSING", "Falta el parámetro name.", { field: "name" });
+  let error = await rejection(untyped.create({ unit_price: 15000 }));
+  assert.ok(error instanceof InvalidRequestError);
+  assert.equal(error.code, "PARAMETER_MISSING");
+  assert.equal(error.param, "name");
+  assert.equal(api.last.body, '{"unit_price":15000}');
+  const range =
+    "unit_price tiene que ser un número con hasta 2 decimales (por ejemplo, 1500 o 1500.5).";
+  api.addError(400, "PARAMETER_INVALID", range, { field: "unit_price" });
+  error = await rejection(products.create({ name: "Remera negra", unit_price: 0 }));
+  assert.equal(error.param, "unit_price");
+  assert.equal(error.message, range);
+  assert.equal(api.last.body, '{"name":"Remera negra","unit_price":0}');
+  const image =
+    "image_url tiene que ser una URL https:// pública de una imagen JPG o PNG, de hasta 2048 " +
+    "caracteres.";
+  api.addError(400, "PARAMETER_INVALID", image, { field: "image_url" });
+  error = await rejection(
+    products.create({ ...PRODUCT_PARAMS, image_url: "http://tienda.example.com/remera.png" }),
+  );
+  assert.equal(error.param, "image_url");
+  assert.equal(error.message, image);
+  const status = "status tiene que ser active o archived.";
+  api.addError(400, "PARAMETER_INVALID", status, { field: "status" });
+  error = await rejection(untyped.update(PRODUCT_ID, { status: "deleted" }));
+  assert.equal(error.param, "status");
+  assert.equal(error.message, status);
+  assert.equal(api.last.body, '{"status":"deleted"}');
+  assert.equal(api.requests.length, 4); // los 4xx no se reintentan
+});
+
+test("products.create: sin tu negocio configurado o en un tope, el error y sin reintentos", async () => {
+  const api = new MockAPI();
+  const products = api.client().products;
+  api.addError(403, "MERCHANT_NOT_CONFIGURED", MERCHANT_NOT_CONFIGURED_MESSAGE, {
+    missing: ["industry"],
+  });
+  let error = await rejection(products.create(PRODUCT_PARAMS));
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "MERCHANT_NOT_CONFIGURED");
+  assert.deepEqual(error.data, { missing: ["industry"] });
+  for (const [limit, max, message] of [
+    [
+      "products",
+      500,
+      "Llegaste al máximo de productos (los archivados también cuentan). Podés crear el link con " +
+        "un ítem suelto: name y unit_price.",
+    ],
+    ["product_images", 1000, PRODUCT_IMAGES_LIMIT_MESSAGE],
+  ] as const) {
+    api.addError(422, "LIMIT_EXCEEDED", message, { limit, max });
+    error = await rejection(products.create(PRODUCT_PARAMS, { idempotencyKey: "alta-1" }));
+    assert.ok(error instanceof UnprocessableEntityError);
+    assert.equal(error.code, "LIMIT_EXCEEDED");
+    assert.equal(error.message, message);
+    assert.deepEqual(error.data, { limit, max });
+    assert.equal(error.idempotencyKey, "alta-1");
+  }
+  assert.equal(api.requests.length, 3);
+});
+
+test("products.retrieve", async () => {
+  const api = new MockAPI();
+  api.add(200, PRODUCT_WITH_IMAGE);
+  const product = await api.client().products.retrieve(PRODUCT_ID);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.href], ["GET", `${PRODUCTS_URL}/${PRODUCT_ID}`]);
+  assert.equal(request.body, undefined);
+  assert.equal(request.headers.get("content-type"), null);
+  assert.equal(request.headers.get("idempotency-key"), null);
+  assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(product.constructor, Product);
+  assert.deepEqual(product.toJSON(), PRODUCT_WITH_IMAGE);
+  assert.equal(product.image_url, PRODUCT_WITH_IMAGE.image_url);
+  assert.equal(product.lastResponse?.idempotencyKey, null);
+  api.addError(404, "PRODUCT_NOT_FOUND", PRODUCT_NOT_FOUND_MESSAGE);
+  const error = await rejection(api.client().products.retrieve("prod_x"));
+  assert.ok(error instanceof NotFoundError);
+  assert.equal(error.code, "PRODUCT_NOT_FOUND");
+  assert.equal(error.message, PRODUCT_NOT_FOUND_MESSAGE);
+  assert.equal(error.param, null); // el id va en la ruta
+  assert.equal(api.requests.length, 2);
+});
+
+test("products.list con todos los filtros, en el orden del contrato, y sin filtros", async () => {
+  const api = new MockAPI();
+  api.add(200, {
+    object: "list",
+    data: [PRODUCT_ARCHIVED, PRODUCT],
+    has_more: true,
+    next_cursor: "c2",
+  });
+  const page = await api
+    .client()
+    .products.list({ cursor: "c1", limit: 50, status: "archived" }, { apiKey: OTHER_KEY });
+  assert.equal(page.constructor, ListObject);
+  assert.deepEqual(
+    page.data.map((product) => [product.constructor, product.status]),
+    [
+      [Product, "archived"],
+      [Product, "active"],
+    ],
+  );
+  assert.deepEqual([page.has_more, page.next_cursor], [true, "c2"]);
+  const request = api.last;
+  assert.equal(request.method, "GET");
+  assert.equal(request.url.href, `${PRODUCTS_URL}?status=archived&limit=50&cursor=c1`);
+  assert.equal(request.body, undefined);
+  assert.equal(request.headers.get("idempotency-key"), null);
+  assert.equal(request.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  for (const params of [undefined, null, {}, { status: null, limit: undefined, cursor: null }]) {
+    api.add(200, productPage([], null));
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const empty = await api.client().products.list(params as any);
+    assert.deepEqual([...empty], []);
+    assert.equal(api.last.url.href, PRODUCTS_URL);
+  }
+});
+
+test("products.update: el body en el orden del contrato y una Idempotency-Key generada", async () => {
+  const api = new MockAPI();
+  api.add(200, PRODUCT_ARCHIVED);
+  const product = await api.client().products.update(PRODUCT_ID, {
+    status: "archived",
+    image_url: PRODUCT_IMAGE_SOURCE,
+    description: "Edición única",
+    unit_price: "15000.50",
+    name: "Remera negra",
+  });
+  assert.equal(product.constructor, Product);
+  assert.equal(product.status, "archived");
+  assert.equal(product.archived_at, "2026-12-24T12:00:00Z");
+  assert.equal(product.unit_price, 15000.5);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.href], ["POST", `${PRODUCTS_URL}/${PRODUCT_ID}`]);
+  assert.equal(
+    request.body,
+    '{"name":"Remera negra","unit_price":15000.5,"description":"Edici\\u00f3n \\u00fanica",' +
+      `"image_url":"${PRODUCT_IMAGE_SOURCE}","status":"archived"}`,
+  );
+  const key = request.headers.get("idempotency-key") ?? "";
+  assert.match(key, UUID_V4);
+  assert.equal(product.lastResponse?.idempotencyKey, key);
+});
+
+test('products.update manda solo lo que pasás: un null no viaja y un "" sí (borra el valor)', async () => {
+  const api = new MockAPI();
+  const products = api.client().products;
+  const cases: Array<[ProductUpdateParams, string]> = [
+    // Borrar la descripción y la imagen.
+    [{ description: "", image_url: "" }, '{"description":"","image_url":""}'],
+    [{ description: "", image_url: null }, '{"description":""}'],
+    [{ status: "active" }, '{"status":"active"}'],
+    // Sin cambios: {} vuelve el producto como está.
+    [{ name: null, unit_price: null, description: null, image_url: undefined, status: null }, "{}"],
+    [{}, "{}"],
+  ];
+  for (const [params, body] of cases) {
+    api.add(200, PRODUCT);
+    await products.update(PRODUCT_ID, params, { idempotencyKey: "cambio-1" });
+    assert.equal(api.last.body, body);
+    assert.equal(api.last.headers.get("content-type"), "application/json");
+    assert.equal(api.last.headers.get("idempotency-key"), "cambio-1");
+  }
+});
+
+test("products.update: con una imagen nueva, el tope de imágenes por día, sin reintentos", async () => {
+  const api = new MockAPI();
+  api.addError(422, "LIMIT_EXCEEDED", PRODUCT_IMAGES_LIMIT_MESSAGE, {
+    limit: "product_images",
+    max: 1000,
+  });
+  const error = await rejection(
+    api
+      .client()
+      .products.update(
+        PRODUCT_ID,
+        { image_url: PRODUCT_IMAGE_SOURCE },
+        { idempotencyKey: "imagen-1" },
+      ),
+  );
+  assert.ok(error instanceof UnprocessableEntityError);
+  assert.equal(error.code, "LIMIT_EXCEEDED");
+  assert.equal(error.message, PRODUCT_IMAGES_LIMIT_MESSAGE);
+  assert.deepEqual(error.data, { limit: "product_images", max: 1000 });
+  assert.equal(error.idempotencyKey, "imagen-1");
+  assert.equal(api.last.body, `{"image_url":"${PRODUCT_IMAGE_SOURCE}"}`);
+  assert.equal(api.requests.length, 1);
+});
+
+const PRODUCT_UPDATE_NAMES = "name, unit_price, description, image_url y status";
+
+const PRODUCT_UPDATE_INVALID: Array<
+  [string, unknown, typeof TypeError | typeof RangeError, string]
+> = [
+  [
+    "params que no son un objeto",
+    "archived",
+    TypeError,
+    `products.update recibe un objeto con sus parámetros (${PRODUCT_UPDATE_NAMES}).`,
+  ],
+  [
+    "currency, que es siempre ARS",
+    { currency: "USD" },
+    TypeError,
+    `products.update no acepta "currency": los parámetros son ${PRODUCT_UPDATE_NAMES}.`,
+  ],
+  [
+    "un unit_price que no es un número",
+    { unit_price: "gratis" },
+    RangeError,
+    'unit_price "gratis" no es un número: usá punto decimal y nada más, como "1500.50".',
+  ],
+  [
+    "un unit_price que es un objeto",
+    { unit_price: { amount: 15000 } },
+    TypeError,
+    `unit_price ${UNIT_PRICE_TYPE} un objeto.`,
+  ],
+];
+
+for (const [label, params, ErrorType, message] of PRODUCT_UPDATE_INVALID) {
+  test(`products.update valida antes de mandar: ${label}`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().products as any;
+    const error = await rejection(untyped.update(PRODUCT_ID, params));
+    assert.equal(error.constructor, ErrorType);
+    assert.equal(error.message, message);
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("paymentLinks.create: 201, checkout_url para compartir y una Idempotency-Key generada", async () => {
+  const api = new MockAPI();
+  api.add(201, PAYMENT_LINK);
+  const link = await api.client().paymentLinks.create(LINK_PARAMS);
+  assert.equal(link.constructor, PaymentLink);
+  assert.deepEqual(link.toJSON(), PAYMENT_LINK);
+  assert.equal(link.id, PAYMENT_LINK_ID);
+  assert.equal(link.checkout_url, "https://checkout.raya.cash/abcdefghjkmn");
+  assert.equal(link.items[0]?.product, PRODUCT_ID);
+  assert.equal(link.lastResponse?.httpStatus, 201);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.href], ["POST", LINKS_URL]);
+  assert.equal(request.body, LINK_BODY);
+  assert.equal(request.headers.get("content-type"), "application/json");
+  assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  const key = request.headers.get("idempotency-key") ?? "";
+  assert.match(key, UUID_V4);
+  assert.equal(link.lastResponse?.idempotencyKey, key);
+});
+
+test("paymentLinks.create con todo: el body y lo de adentro, en el orden del contrato", async () => {
+  const api = new MockAPI();
+  api.add(201, PAYMENT_LINK_SUBSCRIPTION);
+  const link = await api.client().paymentLinks.create(
+    {
+      after_payment: { message: "¡Bienvenido al club!", type: "message" },
+      collect: { address: false, phone: false, dni_each: false, dni: true, email: true },
+      max_payments: 100,
+      max_quantity: 6,
+      recurring: true,
+      promotion: { name: "3x2", pay: 2, buy: 3 },
+      open_amount: false,
+      title: "Club de vinos y 1 más",
+      items: [
+        { product: "prod_4CdEfGhJkLmNpQrStUvWxYzA" },
+        { description: "Un café por mes", unit_price: "18000.00", name: "Club de cafés" },
+      ],
+    },
+    { idempotencyKey: IDEMPOTENCY_KEY },
+  );
+  assert.equal(link.constructor, PaymentLink);
+  assert.equal(
+    api.last.body,
+    '{"items":[{"product":"prod_4CdEfGhJkLmNpQrStUvWxYzA"},' +
+      '{"name":"Club de caf\\u00e9s","unit_price":18000,"description":"Un caf\\u00e9 por mes"}],' +
+      '"title":"Club de vinos y 1 m\\u00e1s","open_amount":false,' +
+      '"promotion":{"buy":3,"pay":2,"name":"3x2"},"recurring":true,"max_quantity":6,' +
+      '"max_payments":100,' +
+      '"collect":{"email":true,"dni":true,"dni_each":false,"phone":false,"address":false},' +
+      '"after_payment":{"type":"message","message":"\\u00a1Bienvenido al club!"}}',
+  );
+  assert.equal(api.last.headers.get("idempotency-key"), IDEMPOTENCY_KEY);
+  assert.equal(link.lastResponse?.idempotencyKey, IDEMPOTENCY_KEY);
+});
+
+test("paymentLinks.create: un link por pedido, con un ítem suelto y max_payments en 1", async () => {
+  const api = new MockAPI();
+  api.add(201, PAYMENT_LINK_ORDER);
+  const link = await api.client().paymentLinks.create(
+    {
+      items: [{ name: "Pedido 1042", unit_price: 48500.5, description: "3 remeras y envío" }],
+      max_quantity: 1,
+      max_payments: 1,
+      collect: { email: true, phone: true, address: true },
+      after_payment: { type: "redirect", url: "https://tienda.example.com/pedidos/1042" },
+    },
+    { idempotencyKey: "pedido-1042-link" },
+  );
+  assert.equal(link.items[0]?.product, null); // un ítem suelto no crea un producto
+  assert.equal(link.items[0]?.unit_price, 48500.5);
+  assert.deepEqual([link.max_quantity, link.max_payments], [1, 1]);
+  assert.equal(
+    api.last.body,
+    '{"items":[{"name":"Pedido 1042","unit_price":48500.5,"description":"3 remeras y env\\u00edo"}],' +
+      '"max_quantity":1,"max_payments":1,"collect":{"email":true,"phone":true,"address":true},' +
+      '"after_payment":{"type":"redirect","url":"https://tienda.example.com/pedidos/1042"}}',
+  );
+});
+
+test("paymentLinks.create de monto abierto: sin items", async () => {
+  const api = new MockAPI();
+  api.add(201, PAYMENT_LINK_OPEN_AMOUNT);
+  const link = await api
+    .client()
+    .paymentLinks.create({ open_amount: true, title: "Donación", items: null });
+  assert.equal(api.last.body, '{"title":"Donaci\\u00f3n","open_amount":true}');
+  assert.equal(link.open_amount, true);
+  assert.deepEqual(link.items, []);
+});
+
+test("paymentLinks.create manda cada unit_price como un número exacto", async () => {
+  const api = new MockAPI();
+  const links = api.client().paymentLinks;
+  for (const [unit_price, sent] of UNIT_PRICES) {
+    api.add(201, PAYMENT_LINK_ORDER);
+    await links.create({ items: [{ name: "Pedido 1042", unit_price }] });
+    assert.equal(api.last.body, `{"items":[{"name":"Pedido 1042","unit_price":${sent}}]}`);
+  }
+});
+
+test('paymentLinks: un null no viaja, tampoco adentro de un objeto, y un "" sí', async () => {
+  const api = new MockAPI();
+  const links = api.client().paymentLinks;
+  api.add(201, PAYMENT_LINK);
+  await links.create({
+    items: [{ product: PRODUCT_ID, name: null, unit_price: null, description: null }],
+    title: null,
+    open_amount: null,
+    promotion: null,
+    recurring: undefined,
+    max_quantity: null,
+    max_payments: undefined,
+    collect: null,
+    after_payment: null,
+  });
+  assert.equal(api.last.body, LINK_BODY);
+  api.add(201, PAYMENT_LINK);
+  await links.create({
+    items: [{ product: null, name: "Pedido 1042", unit_price: 48500, description: "" }],
+    promotion: { buy: 3, pay: 2, name: null },
+    collect: { email: true, dni: null, dni_each: undefined },
+    after_payment: { type: "message", message: null, url: null },
+  });
+  assert.equal(
+    api.last.body,
+    '{"items":[{"name":"Pedido 1042","unit_price":48500,"description":""}],' +
+      '"promotion":{"buy":3,"pay":2},"collect":{"email":true},"after_payment":{"type":"message"}}',
+  );
+});
+
+const LINK_CREATE_NAMES =
+  "items, title, open_amount, promotion, recurring, max_quantity, max_payments, collect y " +
+  "after_payment";
+const LINK_ITEMS_TYPE =
+  'items tiene que ser una lista de ítems, como [{ product: "prod_…" }] o ' +
+  '[{ name: "Pedido 1042", unit_price: 48500.5 }], no';
+const LINK_ITEM_TYPE =
+  "tiene que ser un objeto { product } o { name, unit_price, description }, no";
+
+const LINK_CREATE_INVALID: Array<
+  [string, unknown, typeof TypeError | typeof RangeError, string | RegExp]
+> = [
+  [
+    "params que no son un objeto",
+    [{ product: PRODUCT_ID }],
+    TypeError,
+    `paymentLinks.create recibe un objeto con sus parámetros (${LINK_CREATE_NAMES}).`,
+  ],
+  [
+    "items que no es una lista",
+    { items: { product: PRODUCT_ID } },
+    TypeError,
+    `${LINK_ITEMS_TYPE} un objeto.`,
+  ],
+  ["items con un id suelto", { items: PRODUCT_ID }, TypeError, `${LINK_ITEMS_TYPE} string.`],
+  [
+    "un ítem que es el id, sin el objeto",
+    { items: [PRODUCT_ID] },
+    TypeError,
+    `items[0] ${LINK_ITEM_TYPE} string.`,
+  ],
+  [
+    "un ítem que es el Product",
+    { items: [{ product: PRODUCT_ID }, Product.constructFrom(PRODUCT)] },
+    TypeError,
+    `items[1] ${LINK_ITEM_TYPE} Product.`,
+  ],
+  [
+    "un product que es el Product, en vez de su id",
+    { items: [{ product: Product.constructFrom(PRODUCT) }] },
+    TypeError,
+    "items[0].product tiene que ser un string con el id de un producto (prod_…), no Product.",
+  ],
+  [
+    "un product numérico",
+    { items: [{ product: PRODUCT_ID }, { product: 8812 }] },
+    TypeError,
+    "items[1].product tiene que ser un string con el id de un producto (prod_…), no number.",
+  ],
+  [
+    "un unit_price que no es un número",
+    { items: [{ name: "Pedido 1042", unit_price: "mil" }] },
+    RangeError,
+    'items[0].unit_price "mil" no es un número: usá punto decimal y nada más, como "1500.50".',
+  ],
+  [
+    "un unit_price booleano, en el segundo ítem",
+    { items: [{ product: PRODUCT_ID }, { name: "Envío", unit_price: false }] },
+    TypeError,
+    "items[1].unit_price no puede ser un boolean: mandá un número en pesos, como 1500 o 1500.5.",
+  ],
+  [
+    "un unit_price que es una lista",
+    { items: [{ name: "Pedido 1042", unit_price: [48500] }] },
+    TypeError,
+    `items[0].unit_price ${UNIT_PRICE_TYPE} un array.`,
+  ],
+  [
+    "quantity en un ítem: la elige quien paga",
+    { items: [{ product: PRODUCT_ID, quantity: 2 }] },
+    TypeError,
+    'items[0] no acepta "quantity": los parámetros son product, name, unit_price y description.',
+  ],
+  [
+    "una promotion que no es un objeto",
+    { ...LINK_PARAMS, promotion: "3x2" },
+    TypeError,
+    "promotion tiene que ser un objeto { buy, pay, name }, no string.",
+  ],
+  [
+    "una clave que promotion no tiene",
+    { ...LINK_PARAMS, promotion: { buy: 3, pay: 2, percent: 10 } },
+    TypeError,
+    'promotion no acepta "percent": los parámetros son buy, pay y name.',
+  ],
+  [
+    "un collect que es una lista",
+    { ...LINK_PARAMS, collect: ["email"] },
+    TypeError,
+    "collect tiene que ser un objeto { email, dni, dni_each, phone, address }, no un array.",
+  ],
+  [
+    "una clave que collect no tiene",
+    { ...LINK_PARAMS, collect: { name: true } },
+    TypeError,
+    'collect no acepta "name": los parámetros son email, dni, dni_each, phone y address.',
+  ],
+  [
+    "un after_payment que es la URL",
+    { ...LINK_PARAMS, after_payment: "https://tienda.example.com" },
+    TypeError,
+    "after_payment tiene que ser un objeto { type, message, url }, no string.",
+  ],
+  [
+    "una clave que after_payment no tiene",
+    { ...LINK_PARAMS, after_payment: { type: "redirect", redirect_url: "https://x.example" } },
+    TypeError,
+    'after_payment no acepta "redirect_url": los parámetros son type, message y url.',
+  ],
+  [
+    "metadata, que un link no tiene",
+    { ...LINK_PARAMS, metadata: { pedido: "1042" } },
+    TypeError,
+    `paymentLinks.create no acepta "metadata": los parámetros son ${LINK_CREATE_NAMES}.`,
+  ],
+  [
+    "la idempotencyKey entre los parámetros",
+    { ...LINK_PARAMS, idempotencyKey: "k" },
+    TypeError,
+    /^paymentLinks\.create no acepta idempotencyKey entre los parámetros: .*va en las opciones/,
+  ],
+];
+
+for (const [label, params, ErrorType, message] of LINK_CREATE_INVALID) {
+  test(`paymentLinks.create valida antes de mandar: ${label}`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().paymentLinks as any;
+    const error = await rejection(untyped.create(params));
+    assert.equal(error.constructor, ErrorType);
+    if (typeof message === "string") assert.equal(error.message, message);
+    else assert.match(error.message, message);
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+// Lo que la API rechaza viaja tal cual: ni rangos ni qué va con qué se miran acá.
+const LINK_CREATE_REJECTED: Array<[string, unknown, string, string, string]> = [
+  [
+    "una lista vacía",
+    { items: [] },
+    '{"items":[]}',
+    "items",
+    "items tiene que ser una lista de 1 a 20 productos.",
+  ],
+  [
+    "un ítem con las dos formas",
+    { items: [{ product: PRODUCT_ID, name: "Remera", unit_price: 100 }] },
+    `{"items":[{"product":"${PRODUCT_ID}","name":"Remera","unit_price":100}]}`,
+    "items[0]",
+    "Cada ítem lleva product (el id de un producto), o name y unit_price.",
+  ],
+  [
+    "un ítem vacío",
+    { items: [{}] },
+    '{"items":[{}]}',
+    "items[0]",
+    "Cada ítem lleva product (el id de un producto), o name y unit_price.",
+  ],
+  [
+    "un producto repetido",
+    { items: [{ product: PRODUCT_ID }, { product: PRODUCT_ID }] },
+    `{"items":[{"product":"${PRODUCT_ID}"},{"product":"${PRODUCT_ID}"}]}`,
+    "items[1].product",
+    "Cada producto va una sola vez en un link.",
+  ],
+  [
+    "items con monto abierto",
+    { items: [{ product: PRODUCT_ID }], title: "Donación", open_amount: true },
+    `{"items":[{"product":"${PRODUCT_ID}"}],"title":"Donaci\\u00f3n","open_amount":true}`,
+    "items",
+    "Un link de monto abierto no lleva items.",
+  ],
+  [
+    "una promoción fuera de rango",
+    { ...LINK_PARAMS, promotion: { buy: 11, pay: 2 } },
+    `{"items":[{"product":"${PRODUCT_ID}"}],"promotion":{"buy":11,"pay":2}}`,
+    "promotion.buy",
+    "promotion.buy tiene que ser un número entero de 2 a 10.",
+  ],
+  [
+    "un max_quantity que no es un entero",
+    { ...LINK_PARAMS, max_quantity: "dos" },
+    `{"items":[{"product":"${PRODUCT_ID}"}],"max_quantity":"dos"}`,
+    "max_quantity",
+    "max_quantity tiene que ser un número entero de 1 a 10.",
+  ],
+  [
+    "dni_each sin dni",
+    { ...LINK_PARAMS, collect: { dni_each: true } },
+    `{"items":[{"product":"${PRODUCT_ID}"}],"collect":{"dni_each":true}}`,
+    "collect.dni_each",
+    "Para pedir collect.dni_each, mandá también collect.dni en true.",
+  ],
+  [
+    "una url con type message",
+    { ...LINK_PARAMS, after_payment: { type: "message", url: "https://tienda.example.com" } },
+    `{"items":[{"product":"${PRODUCT_ID}"}],` +
+      '"after_payment":{"type":"message","url":"https://tienda.example.com"}}',
+    "after_payment.url",
+    "after_payment.url solo va con type redirect.",
+  ],
+];
+
+for (const [label, params, body, field, message] of LINK_CREATE_REJECTED) {
+  test(`paymentLinks.create: ${label} lo valida la API, con el campo en error.param`, async () => {
+    const api = new MockAPI();
+    api.addError(400, "PARAMETER_INVALID", message, { field });
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().paymentLinks as any;
+    const error = await rejection(untyped.create(params));
+    assert.ok(error instanceof InvalidRequestError);
+    assert.equal(error.param, field);
+    assert.equal(error.message, message);
+    assert.equal(api.last.body, body);
+    assert.equal(api.requests.length, 1); // los 4xx no se reintentan
+  });
+}
+
+test("paymentLinks.create: lo que falta también lo dice la API, con PARAMETER_MISSING", async () => {
+  const api = new MockAPI();
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const untyped = api.client().paymentLinks as any;
+  for (const [params, body, field] of [
+    [undefined, "{}", "items"],
+    [{}, "{}", "items"],
+    [{ open_amount: true }, '{"open_amount":true}', "title"],
+    [
+      { ...LINK_PARAMS, promotion: {} },
+      `{"items":[{"product":"${PRODUCT_ID}"}],"promotion":{}}`,
+      "promotion.buy",
+    ],
+    [
+      { ...LINK_PARAMS, after_payment: { url: "https://tienda.example.com" } },
+      `{"items":[{"product":"${PRODUCT_ID}"}],"after_payment":{"url":"https://tienda.example.com"}}`,
+      "after_payment.type",
+    ],
+  ] as const) {
+    const message = `Falta el parámetro ${field}.`;
+    api.addError(400, "PARAMETER_MISSING", message, { field });
+    const error = await rejection(untyped.create(params));
+    assert.ok(error instanceof InvalidRequestError);
+    assert.equal(error.code, "PARAMETER_MISSING");
+    assert.equal(error.param, field);
+    assert.equal(api.last.body, body);
+  }
+});
+
+test("paymentLinks.create: los errores, con su clase, sus datos y sin reintentos", async () => {
+  const api = new MockAPI();
+  const links = api.client().paymentLinks;
+  const field = "items[0].product";
+  api.addError(404, "PRODUCT_NOT_FOUND", PRODUCT_NOT_FOUND_MESSAGE, { field });
+  let error = await rejection(links.create(LINK_PARAMS, { idempotencyKey: "link-1" }));
+  assert.ok(error instanceof NotFoundError);
+  assert.equal(error.code, "PRODUCT_NOT_FOUND");
+  assert.equal(error.message, PRODUCT_NOT_FOUND_MESSAGE);
+  assert.equal(error.param, field);
+  assert.equal(error.idempotencyKey, "link-1");
+  api.addError(409, "PRODUCT_ARCHIVED", PRODUCT_ARCHIVED_MESSAGE, { field });
+  error = await rejection(links.create(LINK_PARAMS));
+  assert.ok(error instanceof ConflictError);
+  assert.ok(!(error instanceof IdempotencyError));
+  assert.equal(error.code, "PRODUCT_ARCHIVED");
+  assert.equal(error.message, PRODUCT_ARCHIVED_MESSAGE);
+  assert.deepEqual(error.data, { field });
+  api.addError(422, "LIMIT_EXCEEDED", PAYMENT_LINKS_LIMIT_MESSAGE, {
+    limit: "payment_links",
+    max: 10000,
+  });
+  error = await rejection(links.create(LINK_PARAMS));
+  assert.ok(error instanceof UnprocessableEntityError);
+  assert.equal(error.code, "LIMIT_EXCEEDED");
+  assert.equal(error.message, PAYMENT_LINKS_LIMIT_MESSAGE);
+  assert.deepEqual(error.data, { limit: "payment_links", max: 10000 });
+  // Lo mismo que pide crear un pago: los datos de tu negocio y tu nombre comercial.
+  api.addError(403, "MERCHANT_NOT_CONFIGURED", MERCHANT_NOT_CONFIGURED_MESSAGE, {
+    missing: ["website", "product_description"],
+  });
+  error = await rejection(links.create(LINK_PARAMS));
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "MERCHANT_NOT_CONFIGURED");
+  assert.deepEqual(error.data, { missing: ["website", "product_description"] });
+  api.addError(403, "BUSINESS_NAME_REQUIRED", BUSINESS_NAME_REQUIRED_MESSAGE, {
+    missing: ["business_name"],
+  });
+  error = await rejection(links.create(LINK_PARAMS));
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "BUSINESS_NAME_REQUIRED");
+  assert.equal(error.message, BUSINESS_NAME_REQUIRED_MESSAGE);
+  assert.deepEqual(error.data, { missing: ["business_name"] });
+  assert.equal(api.requests.length, 5);
+  assert.deepEqual(isolation.sleeps, []);
+});
+
+test("products.create y paymentLinks.create reintentan con la misma Idempotency-Key y el mismo body", async () => {
+  for (const [path, body, response, create] of [
+    ["/v1/products", PRODUCT_BODY, PRODUCT, (client) => client.products.create(PRODUCT_PARAMS)],
+    [
+      "/v1/payment_links",
+      LINK_BODY,
+      PAYMENT_LINK,
+      (client) => client.paymentLinks.create(LINK_PARAMS),
+    ],
+  ] as Array<[string, string, unknown, (client: RayaClient) => Promise<RayaObject>]>) {
+    const api = new MockAPI();
+    api.failWith(networkError("ECONNRESET"));
+    api.addError(503, "TEMPORARILY_UNAVAILABLE", "Probá de nuevo en unos segundos.", null, {
+      headers: { "Retry-After": "5" },
+    });
+    api.add(201, response);
+    const result = await create(api.client());
+    assert.equal(api.requests.length, 3);
+    const key = api.requests[0]?.headers.get("idempotency-key") ?? "";
+    assert.match(key, UUID_V4);
+    for (const request of api.requests) {
+      assert.deepEqual([request.method, request.url.pathname], ["POST", path]);
+      assert.equal(request.headers.get("idempotency-key"), key);
+      assert.equal(request.body, body);
+    }
+    assert.equal(result.lastResponse?.idempotencyKey, key);
+  }
+});
+
+test("paymentLinks.retrieve: también uno eliminado, con su checkout_url", async () => {
+  const api = new MockAPI();
+  api.add(200, PAYMENT_LINK_INACTIVE);
+  const link = await api.client().paymentLinks.retrieve(PAYMENT_LINK_ID);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.href], ["GET", `${LINKS_URL}/${PAYMENT_LINK_ID}`]);
+  assert.equal(request.body, undefined);
+  assert.equal(request.headers.get("content-type"), null);
+  assert.equal(request.headers.get("idempotency-key"), null);
+  assert.equal(link.constructor, PaymentLink);
+  assert.deepEqual(link.toJSON(), PAYMENT_LINK_INACTIVE);
+  assert.equal(link.status, "inactive");
+  assert.equal(link.checkout_url, PAYMENT_LINK.checkout_url);
+  assert.equal(link.lastResponse?.idempotencyKey, null);
+  api.addError(404, "PAYMENT_LINK_NOT_FOUND", PAYMENT_LINK_NOT_FOUND_MESSAGE);
+  const error = await rejection(api.client().paymentLinks.retrieve("plink_x"));
+  assert.ok(error instanceof NotFoundError);
+  assert.equal(error.code, "PAYMENT_LINK_NOT_FOUND");
+  assert.equal(error.message, PAYMENT_LINK_NOT_FOUND_MESSAGE);
+  assert.deepEqual([error.data, error.param], [null, null]);
+  assert.equal(api.requests.length, 2);
+});
+
+test("paymentLinks.list con todos los filtros, en el orden del contrato, y sin filtros", async () => {
+  const api = new MockAPI();
+  api.add(200, {
+    object: "list",
+    data: [PAYMENT_LINK_ORDER, PAYMENT_LINK],
+    has_more: false,
+    next_cursor: null,
+  });
+  const page = await api
+    .client()
+    .paymentLinks.list({ cursor: "c1", limit: 50, status: "active" }, { apiKey: OTHER_KEY });
+  assert.equal(page.constructor, ListObject);
+  assert.deepEqual(
+    [...page].map((link) => [link.constructor, link.id]),
+    [
+      [PaymentLink, PAYMENT_LINK_ORDER.id],
+      [PaymentLink, PAYMENT_LINK_ID],
+    ],
+  );
+  const request = api.last;
+  assert.equal(request.method, "GET");
+  assert.equal(request.url.href, `${LINKS_URL}?status=active&limit=50&cursor=c1`);
+  assert.equal(request.body, undefined);
+  assert.equal(request.headers.get("idempotency-key"), null);
+  assert.equal(request.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  for (const params of [undefined, null, {}, { status: null, limit: undefined, cursor: null }]) {
+    api.add(200, paymentLinkPage([], null));
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const empty = await api.client().paymentLinks.list(params as any);
+    assert.deepEqual([...empty], []);
+    assert.equal(api.last.url.href, LINKS_URL);
+  }
+});
+
+test("paymentLinks.update: el body en el orden del contrato y una Idempotency-Key generada", async () => {
+  const api = new MockAPI();
+  api.add(200, PAYMENT_LINK);
+  const link = await api.client().paymentLinks.update(PAYMENT_LINK_ID, {
+    status: "active",
+    after_payment: { url: "https://tienda.example.com/gracias", type: "redirect" },
+    collect: { phone: true, email: false },
+    max_payments: 20,
+    max_quantity: 5,
+    title: "Remeras de algodón",
+  });
+  assert.equal(link.constructor, PaymentLink);
+  const request = api.last;
+  assert.deepEqual([request.method, request.url.href], ["POST", `${LINKS_URL}/${PAYMENT_LINK_ID}`]);
+  assert.equal(
+    request.body,
+    '{"title":"Remeras de algod\\u00f3n","max_quantity":5,"max_payments":20,' +
+      '"collect":{"email":false,"phone":true},' +
+      '"after_payment":{"type":"redirect","url":"https://tienda.example.com/gracias"},' +
+      '"status":"active"}',
+  );
+  assert.equal(request.headers.get("content-type"), "application/json");
+  const key = request.headers.get("idempotency-key") ?? "";
+  assert.match(key, UUID_V4);
+  assert.equal(link.lastResponse?.idempotencyKey, key);
+});
+
+test('paymentLinks.update manda solo lo que pasás: un null no viaja y max_payments: "" sí', async () => {
+  const api = new MockAPI();
+  const links = api.client().paymentLinks;
+  const cases: Array<[PaymentLinkUpdateParams, string]> = [
+    // Sacarle el tope.
+    [{ max_payments: "" }, '{"max_payments":""}'],
+    [{ max_payments: 50, title: null }, '{"max_payments":50}'],
+    // De collect, solo las claves que vienen: un null adentro tampoco viaja.
+    [{ collect: { dni: false, email: null } }, '{"collect":{"dni":false}}'],
+    [{ collect: {} }, '{"collect":{}}'],
+    // Volver al mensaje de siempre.
+    [{ after_payment: { type: "message" } }, '{"after_payment":{"type":"message"}}'],
+    [
+      { after_payment: { type: "message", message: "" } },
+      '{"after_payment":{"type":"message","message":""}}',
+    ],
+    // Volver a activar uno eliminado.
+    [{ status: "active" }, '{"status":"active"}'],
+    [
+      {
+        title: null,
+        max_quantity: null,
+        max_payments: null,
+        collect: null,
+        after_payment: undefined,
+        status: null,
+      },
+      "{}",
+    ],
+    [{}, "{}"],
+  ];
+  for (const [params, body] of cases) {
+    api.add(200, PAYMENT_LINK);
+    await links.update(PAYMENT_LINK_ID, params, { idempotencyKey: "cambio-1" });
+    assert.equal(api.last.body, body);
+    assert.equal(api.last.headers.get("idempotency-key"), "cambio-1");
+  }
+});
+
+const LINK_UPDATE_NAMES = "title, max_quantity, max_payments, collect, after_payment y status";
+
+for (const [name, value] of [
+  ["items", [{ product: PRODUCT_ID }]],
+  ["promotion", { buy: 3, pay: 2 }],
+  ["recurring", true],
+  ["open_amount", true],
+] as const) {
+  test(`paymentLinks.update valida antes de mandar: ${name} no se cambia`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client().paymentLinks as any;
+    const error = await rejection(untyped.update(PAYMENT_LINK_ID, { [name]: value }));
+    assert.ok(error instanceof TypeError);
+    assert.equal(
+      error.message,
+      `paymentLinks.update no acepta "${name}": los parámetros son ${LINK_UPDATE_NAMES}.`,
+    );
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("paymentLinks.update valida collect y after_payment, como al crear", async () => {
+  const api = new MockAPI();
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const untyped = api.client().paymentLinks as any;
+  for (const [params, message] of [
+    [
+      { collect: true },
+      "collect tiene que ser un objeto { email, dni, dni_each, phone, address }, no boolean.",
+    ],
+    [
+      { after_payment: [] },
+      "after_payment tiene que ser un objeto { type, message, url }, no un array.",
+    ],
+    [
+      { collect: { mail: true } },
+      'collect no acepta "mail": los parámetros son email, dni, dni_each, phone y address.',
+    ],
+    ["inactive", `paymentLinks.update recibe un objeto con sus parámetros (${LINK_UPDATE_NAMES}).`],
+  ] as const) {
+    const error = await rejection(untyped.update(PAYMENT_LINK_ID, params));
+    assert.ok(error instanceof TypeError);
+    assert.equal(error.message, message);
+  }
+  assert.deepEqual(api.requests, []);
+});
+
+test("paymentLinks.update: volver a activar uno pide lo mismo que crearlo", async () => {
+  const api = new MockAPI();
+  const links = api.client().paymentLinks;
+  const activate = () =>
+    rejection(links.update(PAYMENT_LINK_ID, { status: "active" }, { idempotencyKey: "activar-1" }));
+  api.addError(403, "BUSINESS_NAME_REQUIRED", BUSINESS_NAME_REQUIRED_MESSAGE, {
+    missing: ["business_name"],
+  });
+  let error = await activate();
+  assert.ok(error instanceof PermissionDeniedError);
+  assert.equal(error.code, "BUSINESS_NAME_REQUIRED");
+  assert.equal(error.idempotencyKey, "activar-1");
+  // Uno activo ocupa un lugar: si ya tenés el máximo, queda como estaba.
+  api.addError(422, "LIMIT_EXCEEDED", PAYMENT_LINKS_LIMIT_MESSAGE, {
+    limit: "payment_links",
+    max: 10000,
+  });
+  error = await activate();
+  assert.ok(error instanceof UnprocessableEntityError);
+  assert.equal(error.code, "LIMIT_EXCEEDED");
+  assert.equal(error.message, PAYMENT_LINKS_LIMIT_MESSAGE);
+  assert.deepEqual(error.data, { limit: "payment_links", max: 10000 });
+  assert.equal(api.last.body, '{"status":"active"}');
+  assert.equal(api.requests.length, 2); // ninguno se reintenta
+});
+
+test("paymentLinks.delete: sin body, Content-Type ni Idempotency-Key, y el link queda inactive", async () => {
+  const api = new MockAPI();
+  const links = api.client().paymentLinks;
+  // Eliminar uno ya eliminado lo devuelve igual, con la misma deactivated_at.
+  for (let index = 0; index < 2; index += 1) {
+    api.add(200, PAYMENT_LINK_INACTIVE);
+    const link = await links.delete(PAYMENT_LINK_ID);
+    assert.equal(link.constructor, PaymentLink);
+    assert.deepEqual(link.toJSON(), PAYMENT_LINK_INACTIVE);
+    assert.equal(link.status, "inactive");
+    assert.equal(link.deactivated_at, "2026-12-24T12:00:00Z");
+    assert.equal(link.checkout_url, PAYMENT_LINK.checkout_url);
+    assert.equal(link.lastResponse?.httpStatus, 200);
+    assert.equal(link.lastResponse?.idempotencyKey, null);
+    const request = api.last;
+    assert.deepEqual(
+      [request.method, request.url.href],
+      ["DELETE", `${LINKS_URL}/${PAYMENT_LINK_ID}`],
+    );
+    assert.equal(request.body, undefined);
+    assert.equal(request.headers.get("content-type"), null);
+    assert.equal(request.headers.get("idempotency-key"), null);
+    assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+    assert.equal(request.headers.get("accept"), "application/json");
+  }
+  api.addError(404, "PAYMENT_LINK_NOT_FOUND", PAYMENT_LINK_NOT_FOUND_MESSAGE);
+  const error = await rejection(links.delete("plink_x", { apiKey: OTHER_KEY }));
+  assert.ok(error instanceof NotFoundError);
+  assert.equal(error.code, "PAYMENT_LINK_NOT_FOUND");
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  assert.equal(api.requests.length, 3);
+});
+
+test("eliminar un link y volver a activarlo: la misma checkout_url", async () => {
+  const api = new MockAPI();
+  const links = api.client().paymentLinks;
+  api.add(200, PAYMENT_LINK_INACTIVE);
+  api.add(200, PAYMENT_LINK);
+  const removed = await links.delete(PAYMENT_LINK_ID);
+  const back = await links.update(removed.id, { status: "active" });
+  assert.deepEqual([back.status, back.deactivated_at], ["active", null]);
+  assert.equal(back.checkout_url, removed.checkout_url);
+  assert.deepEqual(
+    api.requests.map((request) => [request.method, request.url.pathname, request.body]),
+    [
+      ["DELETE", `/v1/payment_links/${PAYMENT_LINK_ID}`, undefined],
+      ["POST", `/v1/payment_links/${PAYMENT_LINK_ID}`, '{"status":"active"}'],
+    ],
+  );
+});
+
+test("paymentLinks.listPayments: los Payment de siempre, con el link en metadata", async () => {
+  const api = new MockAPI();
+  api.add(200, linkPaymentPage([PAYMENT_ID, OPEN_PAYMENT_ID], null));
+  const page = await api
+    .client()
+    .paymentLinks.listPayments(
+      PAYMENT_LINK_ID,
+      { cursor: "c1", limit: 50, status: "succeeded" },
+      { apiKey: OTHER_KEY },
+    );
+  assert.equal(page.constructor, ListObject);
+  assert.deepEqual(
+    page.data.map((payment) => [payment.constructor, payment.id]),
+    [
+      [Payment, PAYMENT_ID],
+      [Payment, OPEN_PAYMENT_ID],
+    ],
+  );
+  const [payment] = page.data;
+  assert.deepEqual(payment?.toJSON(), LINK_PAYMENT);
+  assert.deepEqual(payment?.metadata, LINK_PAYMENT_METADATA);
+  assert.equal(payment?.metadata.payment_link, PAYMENT_LINK_ID);
+  const request = api.last;
+  assert.equal(request.method, "GET");
+  assert.equal(
+    request.url.href,
+    `${LINKS_URL}/${PAYMENT_LINK_ID}/payments?status=succeeded&limit=50&cursor=c1`,
+  );
+  assert.equal(request.body, undefined);
+  assert.equal(request.headers.get("idempotency-key"), null);
+  assert.equal(request.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  for (const params of [undefined, null, {}, { status: null, limit: undefined, cursor: null }]) {
+    api.add(200, linkPaymentPage([], null));
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    await api.client().paymentLinks.listPayments(PAYMENT_LINK_ID, params as any);
+    assert.equal(api.last.url.href, `${LINKS_URL}/${PAYMENT_LINK_ID}/payments`);
+  }
+  api.addError(404, "PAYMENT_LINK_NOT_FOUND", PAYMENT_LINK_NOT_FOUND_MESSAGE);
+  const error = await rejection(api.client().paymentLinks.listPayments("plink_x"));
+  assert.ok(error instanceof NotFoundError);
+  assert.equal(error.code, "PAYMENT_LINK_NOT_FOUND");
+});
+
+test("un pago de un link se reembolsa como cualquier otro", async () => {
+  const api = new MockAPI();
+  const client = api.client(OTHER_KEY);
+  api.add(200, linkPaymentPage([PAYMENT_ID], null));
+  const [payment] = (await client.paymentLinks.listPayments(PAYMENT_LINK_ID)).data;
+  api.add(200, { ...PAYMENT_REFUNDED, metadata: LINK_PAYMENT_METADATA });
+  const refunded = await payment?.refund({ idempotencyKey: "reembolso-1" });
+  assert.equal(refunded?.status, "refunded");
+  assert.equal(api.last.url.pathname, `/v1/payments/${PAYMENT_ID}/refund`);
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+});
+
+const LINKS_LIST_NAMES = "status, limit y cursor";
+
+for (const [method, statuses, call] of [
+  ["products.list", "active o archived", (client, params) => client.products.list(params)],
+  ["paymentLinks.list", "active o inactive", (client, params) => client.paymentLinks.list(params)],
+  [
+    "paymentLinks.listPayments",
+    "pending, succeeded, expired, failed o refunded",
+    (client, params) => client.paymentLinks.listPayments(PAYMENT_LINK_ID, params),
+  ],
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+] as Array<[string, string, (client: RayaClient, params: any) => Promise<unknown>]>) {
+  test(`${method} valida antes de mandar`, async () => {
+    const api = new MockAPI();
+    for (const [params, message] of [
+      [
+        { created_gte: "2026-12-01T00:00:00-03:00" },
+        `${method} no acepta "created_gte": los parámetros son ${LINKS_LIST_NAMES}.`,
+      ],
+      ["active", `${method} recibe un objeto con sus parámetros (${LINKS_LIST_NAMES}).`],
+      [{ limit: 1.5 }, "limit no acepta un número con decimales."],
+      [{ status: true }, "status no puede ser un boolean."],
+    ]) {
+      const error = await rejection(call(api.client(), params));
+      assert.ok(error instanceof TypeError);
+      assert.equal(error.message, message);
+    }
+    assert.deepEqual(api.requests, []);
+  });
+
+  test(`${method}: un status que la API no conoce llega y responde la API`, async () => {
+    const api = new MockAPI();
+    const message = `status tiene que ser ${statuses}.`;
+    api.addError(400, "PARAMETER_INVALID", message, { field: "status" });
+    const error = await rejection(call(api.client(), { status: "nuevo" }));
+    assert.ok(error instanceof InvalidRequestError);
+    assert.equal(error.param, "status");
+    assert.equal(error.message, message);
+    assert.equal(api.last.url.search, "?status=nuevo");
+  });
+}
+
+const LINK_ID_METHODS: Array<["products" | "paymentLinks", string, string]> = [
+  ["products", "retrieve", "productId"],
+  ["products", "update", "productId"],
+  ["paymentLinks", "retrieve", "paymentLinkId"],
+  ["paymentLinks", "update", "paymentLinkId"],
+  ["paymentLinks", "delete", "paymentLinkId"],
+  ["paymentLinks", "listPayments", "paymentLinkId"],
+];
+
+for (const [service, method, name] of LINK_ID_METHODS) {
+  test(`${service}.${method} valida el id antes de mandar`, async () => {
+    const api = new MockAPI();
+    // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+    const untyped = api.client()[service] as any;
+    for (const [value, ErrorType, message] of [
+      ["", RangeError, `${name} no puede estar vacío.`],
+      ["   ", RangeError, `${name} no puede estar vacío.`],
+      [".", RangeError, `${name} no puede ser "." ni "..".`],
+      ["..", RangeError, `${name} no puede ser "." ni "..".`],
+      [1042, TypeError, `${name} tiene que ser un string, no number.`],
+      [undefined, TypeError, `${name} tiene que ser un string, no undefined.`],
+      [null, TypeError, `${name} tiene que ser un string, no null.`],
+      // El objeto entero, en vez de su id.
+      [Product.constructFrom(PRODUCT), TypeError, `${name} tiene que ser un string, no Product.`],
+      [
+        PaymentLink.constructFrom(PAYMENT_LINK),
+        TypeError,
+        `${name} tiene que ser un string, no PaymentLink.`,
+      ],
+    ] as const) {
+      const error = await rejection(untyped[method](value, {}));
+      assert.equal(error.constructor, ErrorType);
+      assert.equal(error.message, message);
+    }
+    assert.deepEqual(api.requests, []);
+  });
+}
+
+test("products y paymentLinks: los ids van codificados en la ruta", async () => {
+  const api = new MockAPI();
+  const { products, paymentLinks } = api.client();
+  api.add(200, PRODUCT);
+  await products.retrieve("../balance");
+  assert.equal(api.last.url.href, `${PRODUCTS_URL}/..%2Fbalance`);
+  api.add(200, PRODUCT);
+  await products.update("prod x/y?z=#w", {});
+  assert.equal(api.last.url.pathname, "/v1/products/prod%20x%2Fy%3Fz%3D%23w");
+  assert.equal(api.last.url.search, "");
+  api.add(200, PAYMENT_LINK_INACTIVE);
+  await paymentLinks.delete("plink/../x");
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname],
+    ["DELETE", "/v1/payment_links/plink%2F..%2Fx"],
+  );
+  api.add(200, linkPaymentPage([], null));
+  await paymentLinks.listPayments("plink/x");
+  assert.equal(api.last.url.pathname, "/v1/payment_links/plink%2Fx/payments");
+});
+
+test("products y paymentLinks: los GET y el DELETE no llevan Idempotency-Key", async () => {
+  const api = new MockAPI();
+  const client = api.client();
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const products = client.products as any;
+  // biome-ignore lint/suspicious/noExplicitAny: lo que haría alguien desde JavaScript.
+  const paymentLinks = client.paymentLinks as any;
+  const options = { idempotencyKey: "k" };
+  for (const call of [
+    () => products.retrieve(PRODUCT_ID, options),
+    () => products.list({}, options),
+    () => paymentLinks.retrieve(PAYMENT_LINK_ID, options),
+    () => paymentLinks.list({}, options),
+    () => paymentLinks.delete(PAYMENT_LINK_ID, options),
+    () => paymentLinks.listPayments(PAYMENT_LINK_ID, {}, options),
+  ]) {
+    const error = await rejection(call());
+    assert.ok(error instanceof RangeError);
+    assert.equal(error.message, "La Idempotency-Key solo va en los POST.");
+  }
+  // delete va sin body: su segundo argumento son las opciones.
+  const error = await rejection(paymentLinks.delete(PAYMENT_LINK_ID, { status: "inactive" }));
+  assert.ok(error instanceof TypeError);
+  assert.match(error.message, /^options no acepta "status"/);
+  assert.deepEqual(api.requests, []);
+});
+
+test("products y paymentLinks: sin clave propia, cada POST genera la suya", async () => {
+  const api = new MockAPI();
+  const { products, paymentLinks } = api.client();
+  api.add(201, PRODUCT);
+  api.add(200, PRODUCT);
+  api.add(201, PAYMENT_LINK);
+  api.add(200, PAYMENT_LINK);
+  const results = [
+    await products.create(PRODUCT_PARAMS),
+    await products.update(PRODUCT_ID, { name: "Remera" }),
+    await paymentLinks.create(LINK_PARAMS),
+    await paymentLinks.update(PAYMENT_LINK_ID, { title: "Remeras" }),
+  ];
+  const keys = api.requests.map((request) => request.headers.get("idempotency-key") ?? "");
+  for (const key of keys) assert.match(key, UUID_V4);
+  assert.equal(new Set(keys).size, 4);
+  assert.deepEqual(
+    results.map((object) => object.lastResponse?.idempotencyKey),
+    keys,
+  );
+});
+
+test("en un sandbox no hay links de pago: SANDBOX_NOT_SUPPORTED, sin reintentos", async () => {
+  const api = new MockAPI();
+  const client = api.client(SANDBOX_SECRET_KEY);
+  const calls: Array<() => Promise<unknown>> = [
+    () => client.products.create(PRODUCT_PARAMS),
+    () => client.products.list(),
+    () => client.paymentLinks.create(LINK_PARAMS),
+    () => client.paymentLinks.delete(PAYMENT_LINK_ID),
+    () => client.paymentLinks.listPayments(PAYMENT_LINK_ID),
+  ];
+  for (const call of calls) {
+    api.addError(
+      403,
+      "SANDBOX_NOT_SUPPORTED",
+      "Este endpoint todavía no está disponible en un sandbox.",
+    );
+    const error = await rejection(call());
+    assert.ok(error instanceof PermissionDeniedError);
+    assert.equal(error.code, "SANDBOX_NOT_SUPPORTED");
+  }
+  assert.equal(api.requests.length, calls.length);
 });
 
 // --- Cuentas dedicadas ------------------------------------------------------------------------

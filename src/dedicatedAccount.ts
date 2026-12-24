@@ -12,11 +12,16 @@ import type { PostRequestOptions, RequestOptions } from "./requestOptions.ts";
  */
 export type DedicatedAccountStatus = "active" | "closed" | (string & {});
 /**
- * Quién (o qué) cerró una cuenta dedicada: vos (`account`), Raya (`raya`) o su único uso
- * (`single_use`: era de un solo uso y ya aceptamos su transferencia). Es un string abierto: pueden
- * sumarse valores.
+ * Quién (o qué) cerró una cuenta dedicada: vos (`account`), Raya (`raya`), su único uso
+ * (`single_use`: era de un solo uso y ya aceptamos su transferencia) o su vencimiento (`expired`:
+ * seguía `active` a su `expires_at` y la cerramos). Es un string abierto: pueden sumarse valores.
  */
-export type DedicatedAccountClosedBy = "account" | "raya" | "single_use" | (string & {});
+export type DedicatedAccountClosedBy =
+  | "account"
+  | "raya"
+  | "single_use"
+  | "expired"
+  | (string & {});
 
 function cvuOf(account: DedicatedAccount): string {
   const cvu: unknown = account.cvu;
@@ -34,24 +39,29 @@ function cvuOf(account: DedicatedAccount): string {
  * con `dedicated_account.transfer_returned` (si una no se puede devolver, la resolvemos por
  * soporte). Si es de un solo uso (`single_use`), con la primera que aceptamos la cerramos sola.
  *
- * La identifica su `cvu`: no tiene `id`. Sus eventos (`dedicated_account.created` y
- * `dedicated_account.closed`) se deduplican por `event.id`.
+ * No tiene `id`: la identifica su `cvu` (con vencimiento, su `cvu` y su `created_at`). Sus eventos
+ * (`dedicated_account.created` y `dedicated_account.closed`) se deduplican por `event.id`.
  */
 export class DedicatedAccount extends RayaObject {
   static override readonly OBJECT_NAME = "dedicated_account";
   static override readonly PLAIN_FIELDS: ReadonlySet<string> = new Set(["metadata"]);
 
-  /** El CVU: 22 dígitos, siempre como string. Identifica a la cuenta y nunca se vuelve a usar. */
+  /**
+   * El CVU de la cuenta: 22 dígitos, siempre como string. No se reusa, tampoco después de cerrarla,
+   * salvo que tu negocio tenga vencimiento: después de `expires_at` puede pasar a otra cuenta tuya.
+   * Con vencimiento, una cuenta la identifican su `cvu` y su `created_at`.
+   */
   declare cvu: string;
   declare object: "dedicated_account";
   /**
    * El alias del CVU: el que pediste o uno que generamos. `null` solo si no pediste uno y no
-   * pudimos registrarlo: mostrá solo el CVU. No se libera al cerrar la cuenta.
+   * pudimos registrarlo: mostrá solo el CVU. No se reusa, tampoco después de cerrar la cuenta,
+   * salvo que tu negocio tenga vencimiento: después de `expires_at` puede pasar, con su CVU, a otra
+   * cuenta tuya.
    */
   declare alias: string | null;
   /**
-   * El titular que ve quien transfiere: el nombre de tu negocio de Configuración › Negocio cuando
-   * creaste la cuenta (`RAYA CASH` si no tenías uno o no lo pudimos usar en ese momento). No cambia
+   * El titular que ve quien transfiere: tu nombre comercial cuando creaste la cuenta. No cambia
    * después.
    */
   declare holder_name: string;
@@ -74,14 +84,25 @@ export class DedicatedAccount extends RayaObject {
   /** Fecha ISO 8601 en UTC, como `"2026-10-24T13:05:12Z"`. */
   declare created_at: string;
   /**
+   * Hasta cuándo el CVU es de esta cuenta, si tu negocio tiene vencimiento; `null` si no (también en
+   * las que creás con `alias`, que no vencen). Si a esa hora sigue `active`, la cerramos con
+   * `closed_by` en `expired`: su `closed_at` es `expires_at` (o, si aceptamos una transferencia
+   * justo al vencer, el momento en que la registramos). Una que se cerró antes conserva su
+   * `closed_by`. Después de `expires_at`, su CVU y su alias pueden pasar a otra cuenta tuya que
+   * crees sin `alias`. Puede cambiar: si cambia el vencimiento de tu negocio, cambia en tus cuentas
+   * vigentes (y pasa a `null` si deja de tener vencimiento). El vigente es el que devuelve
+   * `retrieve`.
+   */
+  declare expires_at: string | null;
+  /**
    * Cuándo se cerró (si se cerró por su único uso, cuándo aceptamos su transferencia); `null` si
    * está `active`.
    */
   declare closed_at: string | null;
   /**
-   * Quién la cerró: `account` (vos), `raya` (nosotros) o `single_use` (era de un solo uso y ya
-   * aceptamos su transferencia). `null` si está `active`. Es un string abierto: pueden sumarse
-   * valores.
+   * Quién la cerró: `account` (vos), `raya` (nosotros), `single_use` (era de un solo uso y ya
+   * aceptamos su transferencia) o `expired` (venció: seguía `active` a su `expires_at` y la
+   * cerramos). `null` si está `active`. Es un string abierto: pueden sumarse valores.
    */
   declare closed_by: DedicatedAccountClosedBy | null;
 

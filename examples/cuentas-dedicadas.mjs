@@ -7,7 +7,9 @@
 // la API responde API_NOT_ENABLED: escribinos a soporte@raya.cash.
 //
 // ATENCIÓN: crea un CVU real. «crear» da de alta un CVU de verdad, que acepta transferencias hasta
-// que cerrás la cuenta, y «cerrar» es definitivo: ese CVU y su alias no se vuelven a usar.
+// que cerrás la cuenta, y «cerrar» es definitivo. El CVU y su alias no se reusan, salvo que tu
+// negocio tenga vencimiento: después de expires_at pueden pasar a otra cuenta tuya, así que no
+// cierres por su CVU una que ya venció (cerrarías la que hoy lo tiene).
 //
 //   RAYA_SECRET_KEY=raya_sk_live_… node examples/cuentas-dedicadas.mjs crear [monto]
 //   RAYA_SECRET_KEY=raya_sk_live_… node examples/cuentas-dedicadas.mjs <cvu>

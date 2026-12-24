@@ -33,7 +33,13 @@ app.register(async (webhooks) => {
     processedEvents.add(event.id);
 
     if (event.type === "payment.succeeded") {
-      console.log(`Pagaron el pedido ${event.data.object.external_reference}: entregalo.`);
+      // Un pago de un link de pago trae el id del link en metadata y external_reference en null.
+      const { metadata, external_reference } = event.data.object;
+      console.log(
+        metadata.payment_link
+          ? `Pagaron el link ${metadata.payment_link}: entregá su pedido.`
+          : `Pagaron el pedido ${external_reference}: entregalo.`,
+      );
     } else if (event.type === "transfer.received") {
       console.log(`Depósito de $${event.data.object.net_amount}`);
     }

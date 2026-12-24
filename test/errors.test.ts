@@ -22,7 +22,7 @@ import { isolate } from "./helpers.ts";
 
 isolate();
 
-// Los 70 códigos del contrato (api.md › Códigos de error), en el orden de
+// Los 75 códigos del contrato (api.md › Códigos de error), en el orden de
 // publicapi/tests_catalog.py de la API, con los 3 del sandbox: SANDBOX_NOT_SUPPORTED (una
 // credencial de prueba en un endpoint que todavía no está disponible en el sandbox, como Identidad,
 // Raya PSP o el Facturador) y SANDBOX_ONLY (una credencial real en /v1/test/*), después de
@@ -39,15 +39,19 @@ isolate();
 // transferencia a otro titular con una clave que solo transfiere al mismo titular). Los 3 de los
 // merchants van al final de su bloque de HTTP: MERCHANT_NOT_FOUND (404) después de
 // INVOICE_NOT_FOUND, MERCHANT_STATUS_CONFLICT (409) después de CUSTOMER_STATUS_CONFLICT y
-// DESCRIPTOR_REJECTED (422) después de TAX_ID_NOT_REGISTERED. Los 3 últimos 403 van después de
+// DESCRIPTOR_REJECTED (422) después de TAX_ID_NOT_REGISTERED. Los 5 últimos 403 van después de
 // API_KEY_DESTINATION_NOT_ALLOWED: ACCOUNT_DESTINATION_NOT_ALLOWED (una transferencia a otro
 // titular desde una cuenta que solo puede transferir al mismo titular, con cualquier clave),
-// PAYOUTS_NOT_ACTIVATED (crear un payout sin los payouts activados en la cuenta) y
+// PAYOUTS_NOT_ACTIVATED (crear un payout sin los payouts activados en la cuenta),
 // TRANSFERS_NOT_ENABLED (crear una transferencia sin las transferencias por API habilitadas en la
-// cuenta: vienen deshabilitadas y las habilita Raya). Los 2 de las cuentas dedicadas cierran su
-// bloque de HTTP, después de los de los merchants: DEDICATED_ACCOUNT_NOT_FOUND (404) después de
-// MERCHANT_NOT_FOUND y ALIAS_UNAVAILABLE (422, el alias pedido no está disponible) después de
-// DESCRIPTOR_REJECTED.
+// cuenta: vienen deshabilitadas y las habilita Raya), BUSINESS_NAME_REQUIRED (crear algo que emite
+// un CVU de cobro, o un link de pago, sin un nombre comercial aprobado) y
+// CONNECTED_ACCOUNT_NAME_REQUIRED (un pago de Raya Connect para una cuenta conectada sin el suyo).
+// Los 2 de las cuentas dedicadas van después de los de los merchants: DEDICATED_ACCOUNT_NOT_FOUND
+// (404) después de MERCHANT_NOT_FOUND y ALIAS_UNAVAILABLE (422, el alias pedido no está
+// disponible) después de DESCRIPTOR_REJECTED. Los 3 de los links de pago cierran su bloque de HTTP:
+// PRODUCT_NOT_FOUND y PAYMENT_LINK_NOT_FOUND (404) después de DEDICATED_ACCOUNT_NOT_FOUND, y
+// PRODUCT_ARCHIVED (409) después de MERCHANT_STATUS_CONFLICT.
 const CATALOG: Array<[string, number, typeof RayaError]> = [
   ["INVALID_JSON", 400, InvalidRequestError],
   ["PARAMETER_MISSING", 400, InvalidRequestError],
@@ -81,6 +85,8 @@ const CATALOG: Array<[string, number, typeof RayaError]> = [
   ["ACCOUNT_DESTINATION_NOT_ALLOWED", 403, PermissionDeniedError],
   ["PAYOUTS_NOT_ACTIVATED", 403, PermissionDeniedError],
   ["TRANSFERS_NOT_ENABLED", 403, PermissionDeniedError],
+  ["BUSINESS_NAME_REQUIRED", 403, PermissionDeniedError],
+  ["CONNECTED_ACCOUNT_NAME_REQUIRED", 403, PermissionDeniedError],
   ["TRANSFER_NOT_FOUND", 404, NotFoundError],
   ["PAYMENT_NOT_FOUND", 404, NotFoundError],
   ["NOT_FOUND", 404, NotFoundError],
@@ -92,6 +98,8 @@ const CATALOG: Array<[string, number, typeof RayaError]> = [
   ["INVOICE_NOT_FOUND", 404, NotFoundError],
   ["MERCHANT_NOT_FOUND", 404, NotFoundError],
   ["DEDICATED_ACCOUNT_NOT_FOUND", 404, NotFoundError],
+  ["PRODUCT_NOT_FOUND", 404, NotFoundError],
+  ["PAYMENT_LINK_NOT_FOUND", 404, NotFoundError],
   ["METHOD_NOT_ALLOWED", 405, InvalidRequestError],
   ["IDEMPOTENCY_KEY_REUSED", 409, IdempotencyError],
   ["IDEMPOTENCY_KEY_IN_USE", 409, IdempotencyError],
@@ -101,6 +109,7 @@ const CATALOG: Array<[string, number, typeof RayaError]> = [
   ["CUSTOMER_ALREADY_EXISTS", 409, ConflictError],
   ["CUSTOMER_STATUS_CONFLICT", 409, ConflictError],
   ["MERCHANT_STATUS_CONFLICT", 409, ConflictError],
+  ["PRODUCT_ARCHIVED", 409, ConflictError],
   ["REQUEST_TOO_LARGE", 413, InvalidRequestError],
   ["INSUFFICIENT_BALANCE", 422, UnprocessableEntityError],
   ["LIMIT_EXCEEDED", 422, UnprocessableEntityError],
@@ -135,18 +144,18 @@ function makeError(
   });
 }
 
-test("el catálogo tiene los 70 códigos", () => {
-  assert.equal(CATALOG.length, 70);
-  assert.equal(new Set(CATALOG.map(([code]) => code)).size, 70);
+test("el catálogo tiene los 75 códigos", () => {
+  assert.equal(CATALOG.length, 75);
+  assert.equal(new Set(CATALOG.map(([code]) => code)).size, 75);
 });
 
 // Un código nuevo se suma en la posición de publicapi/tests_catalog.py: los tramos que más se
-// tocaron (los 403 desde APP_DISABLED y los 404) van enteros, y los status nunca bajan.
+// tocaron (los 403 desde APP_DISABLED, los 404 y los 409) van enteros, y los status nunca bajan.
 test("el catálogo va en el orden de la API", () => {
   const codes = CATALOG.map(([code]) => code);
   const run = (first: string, length: number) =>
     codes.slice(codes.indexOf(first), codes.indexOf(first) + length);
-  assert.deepEqual(run("APP_DISABLED", 9), [
+  assert.deepEqual(run("APP_DISABLED", 14), [
     "APP_DISABLED",
     "SANDBOX_NOT_SUPPORTED",
     "SANDBOX_ONLY",
@@ -156,8 +165,13 @@ test("el catálogo va en el orden de la API", () => {
     "FACTURADOR_NOT_READY",
     "API_KEY_IP_NOT_ALLOWED",
     "API_KEY_DESTINATION_NOT_ALLOWED",
+    "ACCOUNT_DESTINATION_NOT_ALLOWED",
+    "PAYOUTS_NOT_ACTIVATED",
+    "TRANSFERS_NOT_ENABLED",
+    "BUSINESS_NAME_REQUIRED",
+    "CONNECTED_ACCOUNT_NAME_REQUIRED",
   ]);
-  assert.deepEqual(run("TRANSFER_NOT_FOUND", 11), [
+  assert.deepEqual(run("TRANSFER_NOT_FOUND", 14), [
     "TRANSFER_NOT_FOUND",
     "PAYMENT_NOT_FOUND",
     "NOT_FOUND",
@@ -169,6 +183,21 @@ test("el catálogo va en el orden de la API", () => {
     "INVOICE_NOT_FOUND",
     "MERCHANT_NOT_FOUND",
     "DEDICATED_ACCOUNT_NOT_FOUND",
+    "PRODUCT_NOT_FOUND",
+    "PAYMENT_LINK_NOT_FOUND",
+    "METHOD_NOT_ALLOWED",
+  ]);
+  assert.deepEqual(run("IDEMPOTENCY_KEY_REUSED", 10), [
+    "IDEMPOTENCY_KEY_REUSED",
+    "IDEMPOTENCY_KEY_IN_USE",
+    "PAYMENT_NOT_REFUNDABLE",
+    "PAYMENT_NOT_PENDING",
+    "VERIFICATION_NOT_CANCELABLE",
+    "CUSTOMER_ALREADY_EXISTS",
+    "CUSTOMER_STATUS_CONFLICT",
+    "MERCHANT_STATUS_CONFLICT",
+    "PRODUCT_ARCHIVED",
+    "REQUEST_TOO_LARGE",
   ]);
   const statuses = CATALOG.map(([, status]) => status);
   assert.deepEqual(
@@ -345,7 +374,7 @@ for (const [code, status, ErrorType, message, data] of RESTRICTED_KEY_ERRORS) {
   });
 }
 
-// Los 3 que cierran el bloque 403, con el mensaje textual de la API y data null:
+// Los 3 que cerraban el bloque 403 hasta la 1.7.0, con el mensaje textual de la API y data null:
 // ACCOUNT_DESTINATION_NOT_ALLOWED (la cuenta solo puede transferir al mismo titular, con cualquier
 // clave), PAYOUTS_NOT_ACTIVATED (crear un payout sin los payouts activados en la cuenta) y
 // TRANSFERS_NOT_ENABLED (crear una transferencia sin las transferencias por API habilitadas en la
@@ -369,7 +398,7 @@ const LAST_403_ERRORS: Array<[string, number, typeof RayaError, string]> = [
   ["TRANSFERS_NOT_ENABLED", 403, PermissionDeniedError, TRANSFERS_NOT_ENABLED_MESSAGE],
 ];
 
-test("ACCOUNT_DESTINATION_NOT_ALLOWED, PAYOUTS_NOT_ACTIVATED y TRANSFERS_NOT_ENABLED cierran el bloque 403", () => {
+test("ACCOUNT_DESTINATION_NOT_ALLOWED, PAYOUTS_NOT_ACTIVATED y TRANSFERS_NOT_ENABLED van en el lugar de la API", () => {
   for (const [code, status, ErrorType] of LAST_403_ERRORS) {
     assert.ok(
       CATALOG.some(([c, s, t]) => c === code && s === status && t === ErrorType),
@@ -386,8 +415,8 @@ test("ACCOUNT_DESTINATION_NOT_ALLOWED, PAYOUTS_NOT_ACTIVATED y TRANSFERS_NOT_ENA
     codes.indexOf("ACCOUNT_DESTINATION_NOT_ALLOWED") + 1,
   );
   assert.equal(codes.indexOf("TRANSFERS_NOT_ENABLED"), codes.indexOf("PAYOUTS_NOT_ACTIVATED") + 1);
-  // Después ya empiezan los 404.
-  assert.equal(codes.indexOf("TRANSFER_NOT_FOUND"), codes.indexOf("TRANSFERS_NOT_ENABLED") + 1);
+  // Desde la 1.8.0 los siguen los 2 del nombre comercial, que cierran el bloque (ver abajo).
+  assert.equal(codes[codes.indexOf("TRANSFERS_NOT_ENABLED") + 1], "BUSINESS_NAME_REQUIRED");
 });
 
 for (const [code, status, ErrorType, message] of LAST_403_ERRORS) {
@@ -402,6 +431,66 @@ for (const [code, status, ErrorType, message] of LAST_403_ERRORS) {
     assert.equal(error.retryAfter, null);
     assert.equal("param" in error, false); // param es de InvalidRequestError
     // Un 403 no cambia con otro intento: el SDK no lo reintenta (lo mismo que mira el requestor).
+    assert.equal(shouldRetryResponse(error.httpStatus ?? 0, error.code, error.retryAfter), false);
+  });
+}
+
+// Los 2 del nombre comercial, con el mensaje textual de la API (en tuteo el primero, con la URL
+// entre comillas simples y sin punto final) y la data que manda cada uno: BUSINESS_NAME_REQUIRED
+// trae data.missing en ["business_name"] y CONNECTED_ACCOUNT_NAME_REQUIRED, data null.
+const BUSINESS_NAME_REQUIRED_MESSAGE =
+  "Debes configurar tu nombre comercial en 'https://raya.cash/dashboard/settings/business' para " +
+  "usar este endpoint";
+const CONNECTED_ACCOUNT_NAME_REQUIRED_MESSAGE =
+  "La cuenta conectada tiene que configurar su nombre comercial en " +
+  "'https://raya.cash/dashboard/settings/business' para recibir pagos";
+const BUSINESS_NAME_ERRORS: Array<
+  [string, number, typeof RayaError, string, Record<string, unknown> | null]
+> = [
+  [
+    "BUSINESS_NAME_REQUIRED",
+    403,
+    PermissionDeniedError,
+    BUSINESS_NAME_REQUIRED_MESSAGE,
+    { missing: ["business_name"] },
+  ],
+  [
+    "CONNECTED_ACCOUNT_NAME_REQUIRED",
+    403,
+    PermissionDeniedError,
+    CONNECTED_ACCOUNT_NAME_REQUIRED_MESSAGE,
+    null,
+  ],
+];
+
+test("BUSINESS_NAME_REQUIRED y CONNECTED_ACCOUNT_NAME_REQUIRED cierran el bloque 403", () => {
+  for (const [code, status, ErrorType] of BUSINESS_NAME_ERRORS) {
+    assert.ok(
+      CATALOG.some(([c, s, t]) => c === code && s === status && t === ErrorType),
+      code,
+    );
+  }
+  const codes = CATALOG.map(([code]) => code);
+  assert.equal(codes.indexOf("BUSINESS_NAME_REQUIRED"), codes.indexOf("TRANSFERS_NOT_ENABLED") + 1);
+  assert.equal(
+    codes.indexOf("CONNECTED_ACCOUNT_NAME_REQUIRED"),
+    codes.indexOf("BUSINESS_NAME_REQUIRED") + 1,
+  );
+  // Después ya empiezan los 404.
+  assert.equal(codes[codes.indexOf("CONNECTED_ACCOUNT_NAME_REQUIRED") + 1], "TRANSFER_NOT_FOUND");
+});
+
+for (const [code, status, ErrorType, message, data] of BUSINESS_NAME_ERRORS) {
+  test(`${code}: ${ErrorType.name}, con su mensaje, su data y sin reintentos`, () => {
+    const error = makeError(status, { error: { code, message, data } }, {}, "key-name");
+    assert.equal(error.constructor, ErrorType);
+    assert.equal(error.code, code);
+    assert.equal(error.httpStatus, status);
+    assert.equal(error.message, message);
+    assert.deepEqual(error.data, data);
+    assert.equal(error.idempotencyKey, "key-name"); // la que reusás cuando lo aprobemos
+    assert.equal(error.retryAfter, null);
+    assert.equal("param" in error, false); // param es de InvalidRequestError
     assert.equal(shouldRetryResponse(error.httpStatus ?? 0, error.code, error.retryAfter), false);
   });
 }
@@ -455,11 +544,10 @@ test("los 3 de los merchants están en el catálogo, en el lugar de la API", () 
     codes.indexOf("CUSTOMER_STATUS_CONFLICT") + 1,
   );
   assert.equal(codes.indexOf("DESCRIPTOR_REJECTED"), codes.indexOf("TAX_ID_NOT_REGISTERED") + 1);
-  // MERCHANT_STATUS_CONFLICT cierra su bloque: el siguiente ya es de otro HTTP. MERCHANT_NOT_FOUND
-  // y DESCRIPTOR_REJECTED lo cerraban hasta la 1.5.1: desde la 1.6.0 los siguen los de las cuentas
-  // dedicadas, que cierran los suyos (ver abajo).
-  const index = codes.indexOf("MERCHANT_STATUS_CONFLICT");
-  assert.notEqual(CATALOG[index + 1]?.[1], CATALOG[index]?.[1]);
+  // Los 3 cerraban su bloque hasta la 1.5.1: desde la 1.6.0, a MERCHANT_NOT_FOUND y a
+  // DESCRIPTOR_REJECTED los siguen los de las cuentas dedicadas, y desde la 1.8.0, a
+  // MERCHANT_STATUS_CONFLICT, el de los productos (ver abajo).
+  assert.equal(codes[codes.indexOf("MERCHANT_STATUS_CONFLICT") + 1], "PRODUCT_ARCHIVED");
   assert.equal(codes[codes.indexOf("MERCHANT_NOT_FOUND") + 1], "DEDICATED_ACCOUNT_NOT_FOUND");
   assert.equal(codes[codes.indexOf("DESCRIPTOR_REJECTED") + 1], "ALIAS_UNAVAILABLE");
 });
@@ -515,7 +603,7 @@ const DEDICATED_ACCOUNT_ERRORS: Array<
   ],
 ];
 
-test("los 2 de las cuentas dedicadas cierran su bloque de HTTP, después de los de los merchants", () => {
+test("los 2 de las cuentas dedicadas van después de los de los merchants, en el lugar de la API", () => {
   for (const [code, status, ErrorType] of DEDICATED_ACCOUNT_ERRORS) {
     assert.ok(
       CATALOG.some(([c, s, t]) => c === code && s === status && t === ErrorType),
@@ -528,8 +616,9 @@ test("los 2 de las cuentas dedicadas cierran su bloque de HTTP, después de los 
     codes.indexOf("MERCHANT_NOT_FOUND") + 1,
   );
   assert.equal(codes.indexOf("ALIAS_UNAVAILABLE"), codes.indexOf("DESCRIPTOR_REJECTED") + 1);
-  // Cada uno cierra su bloque: el siguiente ya es de otro HTTP.
-  assert.equal(codes[codes.indexOf("DEDICATED_ACCOUNT_NOT_FOUND") + 1], "METHOD_NOT_ALLOWED");
+  // ALIAS_UNAVAILABLE cierra su bloque: el siguiente ya es de otro HTTP. DEDICATED_ACCOUNT_NOT_FOUND
+  // lo cerraba hasta la 1.7.0: desde la 1.8.0 lo siguen los de los links de pago (ver abajo).
+  assert.equal(codes[codes.indexOf("DEDICATED_ACCOUNT_NOT_FOUND") + 1], "PRODUCT_NOT_FOUND");
   assert.equal(codes[codes.indexOf("ALIAS_UNAVAILABLE") + 1], "RATE_LIMITED");
 });
 
@@ -549,6 +638,103 @@ for (const [code, status, ErrorType, message, data] of DEDICATED_ACCOUNT_ERRORS)
       assert.equal("param" in error, false); // param es de InvalidRequestError
     }
     // Un 404 o un 422 no cambia con otro intento: el SDK no lo reintenta.
+    assert.equal(shouldRetryResponse(error.httpStatus ?? 0, error.code, error.retryAfter), false);
+  });
+}
+
+// Los 3 de los links de pago, con el mensaje textual de la API y la data que manda cada uno:
+// PRODUCT_NOT_FOUND trae data null con el id en la ruta, o data.field con el ítem que lo pidió, y
+// PRODUCT_ARCHIVED siempre dice cuál (crear un link); PAYMENT_LINK_NOT_FOUND, data null.
+const PRODUCT_NOT_FOUND_MESSAGE = "No encontramos ese producto.";
+const PAYMENT_LINK_ERRORS: Array<
+  [string, number, typeof RayaError, string, Record<string, unknown> | null]
+> = [
+  ["PRODUCT_NOT_FOUND", 404, NotFoundError, PRODUCT_NOT_FOUND_MESSAGE, null],
+  [
+    "PRODUCT_NOT_FOUND",
+    404,
+    NotFoundError,
+    PRODUCT_NOT_FOUND_MESSAGE,
+    { field: "items[0].product" },
+  ],
+  ["PAYMENT_LINK_NOT_FOUND", 404, NotFoundError, "No encontramos ese link de pago.", null],
+  [
+    "PRODUCT_ARCHIVED",
+    409,
+    ConflictError,
+    "Ese producto está archivado. Volvé a activarlo o usá otro.",
+    { field: "items[1].product" },
+  ],
+];
+
+test("los 3 de los links de pago cierran su bloque de HTTP, en el lugar de la API", () => {
+  for (const [code, status, ErrorType] of PAYMENT_LINK_ERRORS) {
+    assert.ok(
+      CATALOG.some(([c, s, t]) => c === code && s === status && t === ErrorType),
+      code,
+    );
+  }
+  const codes = CATALOG.map(([code]) => code);
+  assert.equal(
+    codes.indexOf("PRODUCT_NOT_FOUND"),
+    codes.indexOf("DEDICATED_ACCOUNT_NOT_FOUND") + 1,
+  );
+  assert.equal(codes.indexOf("PAYMENT_LINK_NOT_FOUND"), codes.indexOf("PRODUCT_NOT_FOUND") + 1);
+  assert.equal(codes.indexOf("PRODUCT_ARCHIVED"), codes.indexOf("MERCHANT_STATUS_CONFLICT") + 1);
+  // Cada bloque termina ahí: el siguiente ya es de otro HTTP.
+  assert.equal(codes[codes.indexOf("PAYMENT_LINK_NOT_FOUND") + 1], "METHOD_NOT_ALLOWED");
+  assert.equal(codes[codes.indexOf("PRODUCT_ARCHIVED") + 1], "REQUEST_TOO_LARGE");
+});
+
+for (const [code, status, ErrorType, message, data] of PAYMENT_LINK_ERRORS) {
+  test(`${code} con data ${JSON.stringify(data)}: ${ErrorType.name}, con su mensaje y sin reintentos`, () => {
+    const error = makeError(status, { error: { code, message, data } }, {}, "key-link");
+    assert.equal(error.constructor, ErrorType);
+    assert.equal(error.code, code);
+    assert.equal(error.httpStatus, status);
+    assert.equal(error.message, message);
+    assert.deepEqual(error.data, data);
+    assert.equal(error.idempotencyKey, "key-link");
+    assert.equal(error.retryAfter, null);
+    if (error instanceof InvalidRequestError) {
+      assert.equal(error.param, (data?.field as string | undefined) ?? null); // el camino entero
+    } else {
+      assert.equal("param" in error, false); // un 409 lo dice en data.field
+    }
+    assert.equal(shouldRetryResponse(error.httpStatus ?? 0, error.code, error.retryAfter), false);
+  });
+}
+
+// Los topes de los links de pago son LIMIT_EXCEEDED, con su mensaje: data.limit dice cuál y data.max,
+// cuánto es.
+const PAYMENT_LINK_LIMITS: Array<[string, number, string]> = [
+  [
+    "payment_links",
+    10000,
+    "Llegaste al máximo de links de pago activos. Eliminá los que ya no uses.",
+  ],
+  [
+    "products",
+    500,
+    "Llegaste al máximo de productos (los archivados también cuentan). Podés crear el link con un " +
+      "ítem suelto: name y unit_price.",
+  ],
+  [
+    "product_images",
+    1000,
+    "Llegaste al máximo de imágenes de productos por hoy. Probá de nuevo mañana.",
+  ],
+];
+
+for (const [limit, max, message] of PAYMENT_LINK_LIMITS) {
+  test(`LIMIT_EXCEEDED de los links de pago: data.limit en ${limit}, con su máximo y sin reintentos`, () => {
+    const body = { error: { code: "LIMIT_EXCEEDED", message, data: { limit, max } } };
+    const error = makeError(422, body, {}, "key-limit");
+    assert.equal(error.constructor, UnprocessableEntityError);
+    assert.equal(error.code, "LIMIT_EXCEEDED");
+    assert.equal(error.message, message);
+    assert.deepEqual(error.data, { limit, max });
+    assert.equal(error.idempotencyKey, "key-limit");
     assert.equal(shouldRetryResponse(error.httpStatus ?? 0, error.code, error.retryAfter), false);
   });
 }

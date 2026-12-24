@@ -58,7 +58,7 @@ export interface IdentityVerificationListParams {
 
 const PATH = "/v1/identity/verifications";
 const OBJECT = "identity.verification";
-// Las dos listas son el espejo de la API (identity/api_params.py): en ese orden viaja el body.
+// Las dos listas son el espejo de la API: en ese orden viaja el body.
 const CREATE_PARAMS = [
   "type",
   "external_reference",

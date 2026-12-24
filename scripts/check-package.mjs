@@ -16,7 +16,8 @@ const KEY = "raya_sk_live_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL";
 // IdentityVerificationFiles (1.2.0), las clases de Raya PSP: PspBalance, PspCustomer,
 // PspCustomerBalance, PspDocumentRequest y PspTransfer (1.3.0), Invoice, del Facturador (1.4.0),
 // Merchant (1.5.0), DedicatedAccount y DedicatedAccountTransfer, de las cuentas dedicadas (1.6.0),
-// y Reconciliation, de la conciliación (1.7.0). Sacar un nombre rompe el código de alguien.
+// Reconciliation, de la conciliación (1.7.0), y PaymentLink y Product, de los links de pago (1.8.0).
+// Sacar un nombre rompe el código de alguien.
 const NAMES = [
   "APIConnectionError",
   "APIError",
@@ -41,7 +42,9 @@ const NAMES = [
   "OAuth",
   "OAuthToken",
   "Payment",
+  "PaymentLink",
   "PermissionDeniedError",
+  "Product",
   "PspBalance",
   "PspCustomer",
   "PspCustomerBalance",
@@ -139,6 +142,23 @@ async function merchantFetch(url, init) {
   });
 }
 
+// Links de pago: client.paymentLinks llega a dist, eliminar es un DELETE sin body, sin Content-Type
+// y sin Idempotency-Key, y la respuesta se hidrata como PaymentLink.
+/** @param {string} url @param {RequestInit} init */
+async function paymentLinkFetch(url, init) {
+  assert.equal(url, "https://api.raya.cash/v1/payment_links/plink_check");
+  assert.equal(init.method, "DELETE");
+  assert.equal(init.body, undefined);
+  const headers = new Headers(init.headers);
+  assert.equal(headers.get("content-type"), null);
+  assert.equal(headers.get("idempotency-key"), null);
+  const link = { id: "plink_check", object: "payment_link", status: "inactive" };
+  return new Response(JSON.stringify(link), {
+    status: 200,
+    headers: { "Raya-Request-Id": "req_check_payment_link" },
+  });
+}
+
 // Cuentas dedicadas: client.dedicatedAccounts llega a dist, cerrar va sin body (el CVU en la ruta,
 // como string) y la respuesta se hidrata como DedicatedAccount.
 /** @param {string} url @param {RequestInit} init */
@@ -215,6 +235,11 @@ for (const [format, sdk] of Object.entries({ esm, cjs: /** @type {typeof esm} */
   const merchant = await merchants.deactivate("mch_check");
   assert.ok(merchant instanceof sdk.Merchant, `${format}: Merchant`);
   assert.equal(merchant.lastResponse?.requestId, "req_check_merchant");
+  const paymentLinks = new sdk.RayaClient(KEY, { fetch: paymentLinkFetch }).paymentLinks;
+  const link = await paymentLinks.delete("plink_check");
+  assert.ok(link instanceof sdk.PaymentLink, `${format}: PaymentLink`);
+  assert.equal(link.lastResponse?.requestId, "req_check_payment_link");
+  assert.equal(link.lastResponse?.idempotencyKey, null);
   const dedicated = new sdk.RayaClient(KEY, { fetch: dedicatedAccountFetch }).dedicatedAccounts;
   const account = await dedicated.close("0000123360268641645335");
   assert.ok(account instanceof sdk.DedicatedAccount, `${format}: DedicatedAccount`);

@@ -6,9 +6,16 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, test } from "node:test";
 
-import { APIConnectionError, APIError, Payment, RayaClient } from "../src/index.ts";
+import { APIConnectionError, APIError, Payment, PaymentLink, RayaClient } from "../src/index.ts";
 import { timing } from "../src/retry.ts";
-import { BALANCE, PAYMENT_ID, PAYMENT_PENDING, PAYMENT_REFUNDED } from "./fixtures.ts";
+import {
+  BALANCE,
+  PAYMENT_ID,
+  PAYMENT_LINK_ID,
+  PAYMENT_LINK_INACTIVE,
+  PAYMENT_PENDING,
+  PAYMENT_REFUNDED,
+} from "./fixtures.ts";
 import { realFetch } from "./guard.ts";
 import { isolate, rejection, TEST_KEY } from "./helpers.ts";
 
@@ -115,6 +122,33 @@ test("un GET va sin body ni Content-Type", async () => {
   assert.equal(request.method, "GET");
   assert.equal(request.headers["content-type"], undefined);
   assert.equal(request.headers["idempotency-key"], undefined);
+});
+
+test("un DELETE va sin body, Content-Type, Content-Length ni Idempotency-Key, y se reintenta", async () => {
+  let calls = 0;
+  respond = (request, response) => {
+    calls += 1;
+    // La primera vez, el servidor lo recibe y la conexión se corta antes de responder.
+    if (calls === 1) request.socket.destroy();
+    else json(200, PAYMENT_LINK_INACTIVE)(request, response);
+  };
+  const link = await client({ maxNetworkRetries: 1 }).paymentLinks.delete(PAYMENT_LINK_ID);
+  assert.ok(link instanceof PaymentLink);
+  assert.equal(link.status, "inactive");
+  assert.equal(link.lastResponse?.requestId, "req_loopback");
+  assert.equal(received.length, 2);
+  for (const request of received) {
+    assert.equal(request.method, "DELETE");
+    assert.equal(request.url, `/v1/payment_links/${PAYMENT_LINK_ID}`);
+    assert.equal(request.body, "");
+    assert.equal(request.headers["content-type"], undefined);
+    assert.equal(request.headers["content-length"], undefined);
+    assert.equal(request.headers["transfer-encoding"], undefined);
+    assert.equal(request.headers["idempotency-key"], undefined);
+    assert.equal(request.headers.authorization, `Bearer ${TEST_KEY}`);
+    assert.equal(request.headers.accept, "application/json");
+  }
+  assert.deepEqual(state.sleeps, [0.5]);
 });
 
 test("un 301 no se sigue", async () => {

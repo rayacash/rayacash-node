@@ -102,8 +102,8 @@ test("todo lo que exportaba la 1.1.0 sigue exportado", () => {
   for (const name of EXPORTS_1_1_0) assert.ok(names.includes(name), name);
   // Y lo único nuevo son ConnectOrder, ConnectPayout, las clases de Identidad (1.2.0), las de
   // Raya PSP (1.3.0), Invoice, del Facturador (1.4.0), Merchant (1.5.0), las de las cuentas
-  // dedicadas, DedicatedAccount y DedicatedAccountTransfer (1.6.0), y Reconciliation, de la
-  // conciliación (1.7.0).
+  // dedicadas, DedicatedAccount y DedicatedAccountTransfer (1.6.0), Reconciliation, de la
+  // conciliación (1.7.0), y las de los links de pago, PaymentLink y Product (1.8.0).
   assert.deepEqual(
     names.filter((name) => !EXPORTS_1_1_0.includes(name)),
     [
@@ -115,6 +115,8 @@ test("todo lo que exportaba la 1.1.0 sigue exportado", () => {
       "IdentityVerificationFiles",
       "Invoice",
       "Merchant",
+      "PaymentLink",
+      "Product",
       "PspBalance",
       "PspCustomer",
       "PspCustomerBalance",

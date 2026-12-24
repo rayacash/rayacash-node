@@ -62,7 +62,11 @@ export class Payment extends RayaObject {
    * falló.
    */
   declare failure_code: "amount_mismatch" | null;
-  /** Tus pares clave-valor (un objeto común). `{}` si no mandaste ninguno. */
+  /**
+   * Tus pares clave-valor (un objeto común). `{}` si no mandaste ninguno. En un pago de uno de tus
+   * links de pago la armamos nosotros: `payment_link` (el `id` del link), `item` (el del ítem; no
+   * viene en uno de monto abierto) y `quantity` (cuántas unidades: un número, no un texto).
+   */
   declare metadata: Record<string, string>;
   /** Hasta cuándo se puede pagar (ISO 8601 en UTC). */
   declare expires_at: string;

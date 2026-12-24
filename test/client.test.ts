@@ -7,6 +7,7 @@ import {
   AuthenticationError,
   ListObject,
   Payment,
+  PaymentLink,
   RayaClient,
   RayaObject,
   WebhookSignature,
@@ -18,6 +19,8 @@ import {
   CLIENT_SECRET,
   EVENT_PAYMENT_SUCCEEDED,
   OAUTH_CODE,
+  PAYMENT_LINK_ID,
+  PAYMENT_LINK_INACTIVE,
   PAYMENT_REFUNDED,
   REDIRECT_URI,
   SANDBOX_ACCESS_TOKEN,
@@ -26,7 +29,15 @@ import {
   USER,
   WEBHOOK_SECRET,
 } from "./fixtures.ts";
-import { isolate, MockAPI, OTHER_KEY, rejection, TEST_KEY, thrown } from "./helpers.ts";
+import {
+  isolate,
+  MockAPI,
+  networkError,
+  OTHER_KEY,
+  rejection,
+  TEST_KEY,
+  thrown,
+} from "./helpers.ts";
 
 const state = isolate();
 
@@ -399,6 +410,49 @@ test("rawRequest", async () => {
   assert.equal(api.last.headers.get("idempotency-key"), payment.lastResponse?.idempotencyKey);
 });
 
+test("rawRequest con delete: sin body, Content-Type ni Idempotency-Key, y con su clase", async () => {
+  const api = new MockAPI();
+  const client = api.client();
+  for (const method of ["delete", "DELETE", "Delete"]) {
+    api.add(200, PAYMENT_LINK_INACTIVE);
+    const link = await client.rawRequest(method, `/v1/payment_links/${PAYMENT_LINK_ID}`);
+    assert.equal(link.constructor, PaymentLink);
+    assert.equal(link.status, "inactive");
+    assert.equal(link.lastResponse?.idempotencyKey, null);
+    const request = api.last;
+    assert.equal(request.method, "DELETE");
+    assert.equal(request.url.href, `https://api.raya.cash/v1/payment_links/${PAYMENT_LINK_ID}`);
+    assert.equal(request.body, undefined);
+    assert.equal(request.headers.get("content-type"), null);
+    assert.equal(request.headers.get("idempotency-key"), null);
+    assert.equal(request.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  }
+  // Los params van en la query, como en un GET (uno en null no viaja), y valen las opciones.
+  api.add(200, { object: "nuevo" });
+  await client.rawRequest(
+    "delete",
+    "/v1/algo/x",
+    { params: { modo: "total", nada: null }, body: null },
+    { apiKey: OTHER_KEY, maxNetworkRetries: 0 },
+  );
+  assert.equal(api.last.url.href, "https://api.raya.cash/v1/algo/x?modo=total");
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  assert.equal(api.last.body, undefined);
+});
+
+test("rawRequest con delete se reintenta como un GET", async () => {
+  const api = new MockAPI();
+  api.failWith(networkError("ECONNRESET"));
+  api.addError(500, "INTERNAL_ERROR");
+  api.add(200, PAYMENT_LINK_INACTIVE);
+  await api.client().rawRequest("delete", `/v1/payment_links/${PAYMENT_LINK_ID}`);
+  assert.deepEqual(
+    api.requests.map((request) => [request.method, request.headers.get("idempotency-key")]),
+    Array(3).fill(["DELETE", null]),
+  );
+  assert.deepEqual(state.sleeps, [0.5, 1]);
+});
+
 test("las listas de rawRequest se pueden paginar", async () => {
   const api = new MockAPI();
   const client = api.client();
@@ -430,13 +484,28 @@ const NO_QUERY = /^La ruta va sin query \(usá params\)\.$/;
 // Como en Python y PHP: fetch convertía \ en / y sacaba los saltos y los tabs, sin avisar.
 const NO_CONTROLS = /^La ruta va sin \\ ni caracteres de control \(codificá los ids\)\.$/;
 
+const ONLY_METHODS = /^La API solo acepta GET, POST y DELETE\.$/;
+
 const RAW_INVALID: Array<
   [string, string, Record<string, unknown>, Record<string, unknown>, RegExp]
 > = [
-  ["put", "/v1/balance", {}, {}, /GET y POST/],
+  ["put", "/v1/balance", {}, {}, ONLY_METHODS],
+  ["patch", "/v1/balance", { body: { a: 1 } }, {}, ONLY_METHODS],
+  ["", "/v1/balance", {}, {}, ONLY_METHODS],
   ["get", "v1/balance", {}, {}, /empezar con \//],
   ["get", "/v1/balance", {}, { idempotencyKey: "x" }, /solo va en los POST/],
   ["get", "/v1/balance", { body: { a: 1 } }, {}, /Un GET no lleva body/],
+  // Un DELETE va como un GET: sin body (tampoco uno vacío) y sin Idempotency-Key.
+  ["delete", "/v1/things/x", { body: { a: 1 } }, {}, /^Un DELETE no lleva body\.$/],
+  ["DELETE", "/v1/things/x", { body: {} }, {}, /^Un DELETE no lleva body\.$/],
+  [
+    "delete",
+    "/v1/things/x",
+    {},
+    { idempotencyKey: "x" },
+    /^La Idempotency-Key solo va en los POST\.$/,
+  ],
+  ["delete", "/v1/things/x?y=1", {}, {}, NO_QUERY],
   ["get", "/v1/things?x=1", { params: { limit: 2 } }, {}, NO_QUERY],
   ["get", "/v1/things?", {}, {}, NO_QUERY],
   ["get", "/v1/things#x", {}, {}, NO_QUERY],

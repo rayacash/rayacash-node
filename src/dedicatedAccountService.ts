@@ -37,8 +37,7 @@ export interface DedicatedAccountCreateParams {
 
 const PATH = "/v1/dedicated_accounts";
 const OBJECT = "dedicated_account";
-// El espejo de la API (publicapi/dedicated_params.py): en ese orden viaja el body. Todos son
-// opcionales.
+// El espejo de la API: en ese orden viaja el body. Todos son opcionales.
 const CREATE_PARAMS = [
   "alias",
   "amount",
@@ -94,10 +93,10 @@ export class DedicatedAccountService {
   }
 
   /**
-   * Crea una cuenta dedicada (`POST /v1/dedicated_accounts`): un CVU nuevo, que nunca usó nadie,
-   * solo para esta cuenta, con un alias (el que pediste o uno que generamos; si no pediste uno y no
-   * pudimos registrarlo, `alias` es `null`). Vuelve `201` con `status: "active"`. Puede tardar hasta
-   * 45 s (el timeout por defecto, 65 s, alcanza).
+   * Crea una cuenta dedicada (`POST /v1/dedicated_accounts`): un CVU solo para esa cuenta, con un
+   * alias (el que pediste o uno que generamos; si no pediste uno y no pudimos registrarlo, `alias`
+   * es `null`). Vuelve `201` con `status: "active"`. Puede tardar hasta 45 s (el timeout por
+   * defecto, 65 s, alcanza).
    *
    * Con `amount`, acepta solo transferencias por exactamente ese monto: una por otro monto la
    * devolvemos a quien la hizo. Sin él, acepta cualquier monto.
@@ -105,6 +104,10 @@ export class DedicatedAccountService {
    * Con `single_use: true`, acepta una sola transferencia: con la primera que aceptamos la cerramos
    * sola (`closed_by` en `single_use`) y te llegan `dedicated_account.transfer_received` y
    * `dedicated_account.closed`, en cualquier orden. Las que no aceptamos no la usan.
+   *
+   * Necesita tu negocio configurado y con su nombre comercial aprobado: si no,
+   * `PermissionDeniedError` con `code === "MERCHANT_NOT_CONFIGURED"` o, si solo falta el nombre
+   * comercial, `code === "BUSINESS_NAME_REQUIRED"`.
    *
    * Si el alias que pediste no está disponible, da `UnprocessableEntityError` con
    * `code === "ALIAS_UNAVAILABLE"`: probá con otro. Si no pudimos darte el CVU, `APIError` con
@@ -146,8 +149,12 @@ export class DedicatedAccountService {
   /**
    * Cierra una cuenta dedicada (`POST /v1/dedicated_accounts/:cvu/close`, sin body): queda
    * `closed`, con `closed_by` en `account`, y las transferencias que lleguen después las
-   * devolvemos a quien las hizo. Es definitivo: el CVU y su alias no se vuelven a usar. Cerrar una
-   * cuenta ya cerrada (también una de un solo uso que ya se usó) la devuelve igual.
+   * devolvemos a quien las hizo. Es definitivo. Cerrar una cuenta ya cerrada (también una de un
+   * solo uso que ya se usó) la devuelve igual.
+   *
+   * El CVU y su alias no se reusan, tampoco después de cerrarla, salvo que tu negocio tenga
+   * vencimiento: después de `expires_at` pueden pasar a otra cuenta tuya. Si ya venció, no la
+   * cierres por su CVU: cerrarías la que hoy lo tiene.
    *
    * La `idempotencyKey` es opcional pero recomendada. Si no la pasás, generamos una que protege
    * los reintentos de esta llamada.

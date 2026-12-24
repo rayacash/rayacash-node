@@ -9,7 +9,9 @@ import { IdentityService } from "./identityService.ts";
 import { InvoiceService } from "./invoiceService.ts";
 import { ListObject, setRetrieveContext } from "./listObject.ts";
 import { OAuthService } from "./oauthService.ts";
+import { PaymentLinkService } from "./paymentLinkService.ts";
 import { PaymentService } from "./paymentService.ts";
+import { ProductService } from "./productService.ts";
 import { PspService } from "./pspService.ts";
 import type { RayaObject } from "./rayaObject.ts";
 import { ReconciliationService } from "./reconciliationService.ts";
@@ -48,7 +50,8 @@ export interface RayaClientOptions {
   timeout?: number;
   /**
    * Reintentos ante cortes, 408, 429, 5xx e `IDEMPOTENCY_KEY_IN_USE` (por defecto, 2). Los POST
-   * reintentan con la misma Idempotency-Key, así que nunca se ejecutan dos veces.
+   * reintentan con la misma Idempotency-Key, así que nunca se ejecutan dos veces; un GET solo lee y
+   * un DELETE es idempotente.
    */
   maxNetworkRetries?: number;
   /** Un `fetch` propio (proxies, certificados, tests). Por defecto, el `fetch` global. */
@@ -57,7 +60,10 @@ export interface RayaClientOptions {
   appInfo?: AppInfo;
 }
 
-/** Lo que va en una `rawRequest`: `params` en la query y `body` en el JSON del POST. */
+/**
+ * Lo que va en una `rawRequest`: `params` en la query y `body` en el JSON del POST (un GET y un
+ * DELETE no llevan body).
+ */
 export interface RawRequestParams {
   params?: Record<string, unknown> | null;
   body?: Record<string, unknown> | null;
@@ -160,6 +166,10 @@ function splitArguments(
  * clientes: el CVU de cada pago que creás con `merchant` sale a nombre del descriptor del merchant
  * y la plata se acredita en tu cuenta.
  *
+ * Con `client.paymentLinks` (y tu clave secreta) creás links de pago: compartís su `checkout_url` y
+ * tus clientes eligen y pagan ahí, sin que armes una página. `client.products` guarda lo que vendés
+ * en ellos.
+ *
  * Con `client.dedicatedAccounts` (y tu clave secreta) le das a cada cliente que te paga un CVU
  * fijo: lo que llega a su CVU se suma a tu saldo como un cobro y te lo avisamos por webhook.
  *
@@ -190,6 +200,16 @@ export class RayaClient {
    * (`payments.merchants`).
    */
   readonly payments: PaymentService;
+  /**
+   * Productos: `products`, lo que vendés en tus links de pago, con su precio (con tu clave secreta y
+   * solo en tu cuenta real).
+   */
+  readonly products: ProductService;
+  /**
+   * Links de pago: `paymentLinks`, una página nuestra (`checkout_url`) que compartís y donde tus
+   * clientes eligen y pagan (con tu clave secreta y solo en tu cuenta real).
+   */
+  readonly paymentLinks: PaymentLinkService;
   /**
    * Cuentas dedicadas: `dedicatedAccounts`, un CVU fijo para cada cliente que te paga (con tu clave
    * secreta y solo en tu cuenta real).
@@ -274,6 +294,8 @@ export class RayaClient {
     this.balance = new BalanceService(this.#requestor);
     this.transfers = new TransferService(this.#requestor);
     this.payments = new PaymentService(this.#requestor);
+    this.products = new ProductService(this.#requestor);
+    this.paymentLinks = new PaymentLinkService(this.#requestor);
     this.dedicatedAccounts = new DedicatedAccountService(this.#requestor);
     this.reconciliations = new ReconciliationService(this.#requestor);
     this.oauth = new OAuthService(this.#requestor);
@@ -303,7 +325,8 @@ export class RayaClient {
    * Una request a cualquier ruta, con la misma autenticación, reintentos y errores.
    *
    * Para endpoints que el SDK todavía no tiene: `client.rawRequest("get", "/v1/…", { params })`.
-   * `params` va en la query (la ruta va sin `?` ni `#`) y `body` en el JSON del POST.
+   * El método es GET, POST o DELETE. `params` va en la query (la ruta va sin `?` ni `#`) y `body`
+   * en el JSON del POST: un GET y un DELETE no llevan `body` ni `idempotencyKey`.
    */
   async rawRequest(
     method: string,

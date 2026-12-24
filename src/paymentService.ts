@@ -33,7 +33,7 @@ export interface PaymentCreateParams {
   merchant?: string | null;
 }
 
-// El espejo de publicapi/payment_params.py de la API (FIELDS): en ese orden viaja el body.
+// El espejo de la API: en ese orden viaja el body.
 const CREATE_PARAMS = [
   "amount",
   "description",
@@ -99,7 +99,7 @@ export class PaymentService {
    * damos de alta un CVU nuevo (el timeout por defecto es de 65 s).
    *
    * Con `merchant` (el `id` de uno de tus merchants), el CVU sale a nombre de su descriptor (si en
-   * ese momento no hay uno, a nombre de tu negocio o de Raya Cash) y el pago lo trae en
+   * ese momento no hay uno, a nombre de tu nombre comercial) y el pago lo trae en
    * `payment.merchant`. Uno que no existe da `NotFoundError` con `code === "MERCHANT_NOT_FOUND"` (y
    * `error.param` en `merchant`); uno `inactive`, `ConflictError` con
    * `code === "MERCHANT_STATUS_CONFLICT"`.
