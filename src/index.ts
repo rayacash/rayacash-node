@@ -24,6 +24,13 @@
 //   });
 //   const payment = await client.payments.create({ amount: 15000, merchant: merchant.id });
 //
+// Links de pago (una página nuestra que compartís y donde tus clientes eligen y pagan): te avisamos
+// con payment.succeeded, y metadata.payment_link trae el id del link:
+//
+//   const product = await client.products.create({ name: "Remera negra", unit_price: 15000 });
+//   const link = await client.paymentLinks.create({ items: [{ product: product.id }] });
+//   console.log(link.checkout_url);
+//
 // Cuentas dedicadas (un CVU fijo para cada cliente que te paga): lo que llega a su CVU se suma a
 // tu saldo como un cobro y te lo avisamos con el webhook dedicated_account.transfer_received:
 //
@@ -167,7 +174,32 @@ export type { OAuthService, OAuthTokenOptions, OAuthTokenParams } from "./oauthS
 export { OAuth, OAuthToken } from "./oauthToken.ts";
 export type { PaymentStatus } from "./payment.ts";
 export { Payment } from "./payment.ts";
+export type { PaymentLinkStatus } from "./paymentLink.ts";
+export { PaymentLink } from "./paymentLink.ts";
+export type {
+  PaymentLinkAfterPaymentMessageParams,
+  PaymentLinkAfterPaymentParams,
+  PaymentLinkAfterPaymentRedirectParams,
+  PaymentLinkCollectParams,
+  PaymentLinkCreateParams,
+  PaymentLinkCustomItemParams,
+  PaymentLinkItemParams,
+  PaymentLinkListParams,
+  PaymentLinkListPaymentsParams,
+  PaymentLinkProductItemParams,
+  PaymentLinkPromotionParams,
+  PaymentLinkService,
+  PaymentLinkUpdateParams,
+} from "./paymentLinkService.ts";
 export type { PaymentCreateParams, PaymentService } from "./paymentService.ts";
+export type { ProductStatus } from "./product.ts";
+export { Product } from "./product.ts";
+export type {
+  ProductCreateParams,
+  ProductListParams,
+  ProductService,
+  ProductUpdateParams,
+} from "./productService.ts";
 export { PspBalance } from "./pspBalance.ts";
 export type {
   PspCustomerBlockedBy,

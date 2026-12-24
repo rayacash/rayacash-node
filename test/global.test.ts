@@ -19,6 +19,8 @@ import {
   OAuth,
   OAuthToken,
   Payment,
+  PaymentLink,
+  Product,
   PspBalance,
   PspCustomer,
   PspCustomerBalance,
@@ -50,6 +52,7 @@ import {
   INVOICE_ISSUED,
   INVOICE_LIST,
   INVOICE_PENDING,
+  linkPaymentPage,
   MERCHANT_ACTIVE,
   MERCHANT_ID,
   MERCHANT_INACTIVE,
@@ -64,6 +67,11 @@ import {
   ORDER_REFUNDED,
   ORDER_SUCCEEDED,
   PAYMENT_ID,
+  PAYMENT_LINK,
+  PAYMENT_LINK_CHECKOUT_URL,
+  PAYMENT_LINK_ID,
+  PAYMENT_LINK_INACTIVE,
+  PAYMENT_LINK_ORDER,
   PAYMENT_OPEN_PENDING,
   PAYMENT_PENDING,
   PAYMENT_REFUNDED,
@@ -74,6 +82,9 @@ import {
   PAYOUT_ID,
   PAYOUT_LIST,
   PAYOUT_PENDING,
+  PRODUCT,
+  PRODUCT_ARCHIVED,
+  PRODUCT_ID,
   PSP_BALANCE,
   PSP_CUSTOMER_ACTIVE,
   PSP_CUSTOMER_BALANCE,
@@ -89,6 +100,8 @@ import {
   PSP_TRANSFER_INBOUND,
   PSP_TRANSFER_LIST,
   PSP_TRANSFER_OUTBOUND_PENDING,
+  paymentLinkPage,
+  productPage,
   RECONCILIATION_COELSA_ID,
   RECONCILIATION_LISTED_PAYMENT,
   RECONCILIATION_NOT_FOUND,
@@ -1000,6 +1013,264 @@ test("Merchant lee RAYA_SECRET_KEY, la apiKey de la llamada pisa la global y, si
   const error = await rejection(Merchant.deactivate(MERCHANT_ID));
   assert.ok(error instanceof AuthenticationError);
   assert.equal(error.code, "API_KEY_MISSING");
+  assert.equal(api.requests.length, 2);
+});
+
+// --- Links de pago ----------------------------------------------------------------------------
+
+test("Productos: Product.create, retrieve, list y update, con la clave secreta", async () => {
+  const api = globalAPI();
+  api.add(201, PRODUCT);
+  const product = await Product.create(
+    { name: "Remera negra", unit_price: 15000, description: "Algodón peinado, talle único." },
+    { idempotencyKey: "alta-1" },
+  );
+  assert.equal(product.constructor, Product);
+  assert.equal(product.lastResponse?.httpStatus, 201);
+  assert.deepEqual([api.last.method, api.last.url.pathname], ["POST", "/v1/products"]);
+  assert.equal(
+    api.last.body,
+    '{"name":"Remera negra","unit_price":15000,' +
+      '"description":"Algod\\u00f3n peinado, talle \\u00fanico."}',
+  );
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(api.last.headers.get("idempotency-key"), "alta-1");
+
+  api.add(200, PRODUCT);
+  assert.equal((await Product.retrieve(PRODUCT_ID)).name, "Remera negra");
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.headers.get("idempotency-key")],
+    ["GET", `/v1/products/${PRODUCT_ID}`, null],
+  );
+
+  api.add(200, productPage([PRODUCT_ID, "prod_4CdEfGhJkLmNpQrStUvWxYzA"], null));
+  const page = await Product.list({ status: "active", limit: 2 });
+  assert.equal(page.constructor, ListObject);
+  assert.ok(page.data.every((item) => item instanceof Product));
+  assert.equal(api.last.url.search, "?status=active&limit=2");
+
+  api.add(200, PRODUCT_ARCHIVED);
+  const archived = await Product.update(
+    PRODUCT_ID,
+    { status: "archived", description: "" },
+    { idempotencyKey: "cambio-1" },
+  );
+  assert.equal(archived.status, "archived");
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.body],
+    ["POST", `/v1/products/${PRODUCT_ID}`, '{"description":"","status":"archived"}'],
+  );
+  assert.equal(api.last.headers.get("idempotency-key"), "cambio-1");
+  assert.equal(api.requests.length, 4);
+});
+
+test("Links de pago: PaymentLink.create, retrieve, list, update, delete y listPayments, con la clave secreta", async () => {
+  const api = globalAPI();
+  api.add(201, PAYMENT_LINK);
+  const link = await PaymentLink.create(
+    { items: [{ product: PRODUCT_ID }] },
+    { idempotencyKey: "link-1" },
+  );
+  assert.equal(link.constructor, PaymentLink);
+  assert.equal(link.checkout_url, PAYMENT_LINK_CHECKOUT_URL);
+  assert.equal(link.lastResponse?.httpStatus, 201);
+  assert.deepEqual([api.last.method, api.last.url.pathname], ["POST", "/v1/payment_links"]);
+  assert.equal(api.last.body, `{"items":[{"product":"${PRODUCT_ID}"}]}`);
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(api.last.headers.get("idempotency-key"), "link-1");
+
+  api.add(200, PAYMENT_LINK);
+  assert.equal((await PaymentLink.retrieve(PAYMENT_LINK_ID)).title, "Remera negra");
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.headers.get("idempotency-key")],
+    ["GET", `/v1/payment_links/${PAYMENT_LINK_ID}`, null],
+  );
+
+  api.add(200, paymentLinkPage([PAYMENT_LINK_ID, PAYMENT_LINK_ORDER.id], null));
+  const page = await PaymentLink.list({ status: "active", limit: 2 });
+  assert.equal(page.constructor, ListObject);
+  assert.ok(page.data.every((item) => item instanceof PaymentLink));
+  assert.equal(api.last.url.search, "?status=active&limit=2");
+
+  api.add(200, PAYMENT_LINK);
+  await PaymentLink.update(PAYMENT_LINK_ID, { max_payments: "" }, { idempotencyKey: "cambio-1" });
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.body],
+    ["POST", `/v1/payment_links/${PAYMENT_LINK_ID}`, '{"max_payments":""}'],
+  );
+  assert.equal(api.last.headers.get("idempotency-key"), "cambio-1");
+
+  api.add(200, PAYMENT_LINK_INACTIVE);
+  const deleted = await PaymentLink.delete(PAYMENT_LINK_ID);
+  assert.equal(deleted.constructor, PaymentLink);
+  assert.equal(deleted.status, "inactive");
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.body],
+    ["DELETE", `/v1/payment_links/${PAYMENT_LINK_ID}`, undefined],
+  );
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${TEST_KEY}`);
+  assert.equal(api.last.headers.get("idempotency-key"), null);
+
+  api.add(200, linkPaymentPage([PAYMENT_ID], null));
+  const payments = await PaymentLink.listPayments(PAYMENT_LINK_ID, { status: "succeeded" });
+  assert.equal(payments.constructor, ListObject);
+  assert.ok(payments.data[0] instanceof Payment);
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.url.search],
+    ["GET", `/v1/payment_links/${PAYMENT_LINK_ID}/payments`, "?status=succeeded"],
+  );
+  assert.equal(api.requests.length, 6);
+});
+
+test("product.update() desde la instancia: el body en el orden de la API, tu clave y un producto nuevo", async () => {
+  const api = globalAPI();
+  api.add(200, PRODUCT);
+  const product = await Product.retrieve(PRODUCT_ID);
+  api.add(200, { ...PRODUCT, unit_price: 16500.5 });
+  const updated = await product.update(
+    { image_url: "", unit_price: "16500.50" },
+    { idempotencyKey: "cambio-2" },
+  );
+  assert.equal(updated.constructor, Product);
+  assert.equal(updated.unit_price, 16500.5);
+  assert.equal(product.unit_price, 15000); // no muta el original
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.body],
+    ["POST", `/v1/products/${PRODUCT_ID}`, '{"unit_price":16500.5,"image_url":""}'],
+  );
+  assert.equal(api.last.headers.get("idempotency-key"), "cambio-2");
+});
+
+test("link.update(), link.delete() y link.listPayments() desde la instancia: no mutan el link", async () => {
+  const api = globalAPI();
+  api.add(201, PAYMENT_LINK);
+  const link = await PaymentLink.create({ items: [{ product: PRODUCT_ID }] });
+
+  api.add(200, { ...PAYMENT_LINK, title: "Remeras", max_payments: 100 });
+  const updated = await link.update({ max_payments: 100, title: "Remeras" });
+  assert.equal(updated.constructor, PaymentLink);
+  assert.deepEqual([updated.title, updated.max_payments], ["Remeras", 100]);
+  assert.deepEqual([link.title, link.max_payments], ["Remera negra", null]);
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.body],
+    ["POST", `/v1/payment_links/${PAYMENT_LINK_ID}`, '{"title":"Remeras","max_payments":100}'],
+  );
+  assert.ok(api.last.headers.get("idempotency-key")); // generada para esta llamada
+
+  api.add(200, PAYMENT_LINK_INACTIVE);
+  const deleted = await link.delete();
+  assert.equal(deleted.constructor, PaymentLink);
+  assert.deepEqual([deleted.status, link.status], ["inactive", "active"]);
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.body],
+    ["DELETE", `/v1/payment_links/${PAYMENT_LINK_ID}`, undefined],
+  );
+  assert.equal(api.last.headers.get("idempotency-key"), null); // un DELETE no la lleva
+
+  // El que devolvió delete() se vuelve a activar, con la misma checkout_url.
+  api.add(200, PAYMENT_LINK);
+  const active = await deleted.update({ status: "active" }, { idempotencyKey: "activar-1" });
+  assert.deepEqual([active.status, active.checkout_url], ["active", PAYMENT_LINK_CHECKOUT_URL]);
+  assert.equal(api.last.body, '{"status":"active"}');
+  assert.equal(api.last.headers.get("idempotency-key"), "activar-1");
+
+  api.add(200, linkPaymentPage([PAYMENT_ID], null));
+  const payments = await link.listPayments({ limit: 10, status: "succeeded" });
+  assert.ok(payments.data[0] instanceof Payment);
+  assert.equal(payments.data[0].metadata.payment_link, PAYMENT_LINK_ID);
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.url.search],
+    ["GET", `/v1/payment_links/${PAYMENT_LINK_ID}/payments`, "?status=succeeded&limit=10"],
+  );
+  assert.equal(api.requests.length, 5);
+});
+
+test("un producto, un link y sus pagos usan el cliente del que vinieron", async () => {
+  const globalApi = globalAPI();
+  const otherApi = new MockAPI();
+  const client = otherApi.client(OTHER_KEY);
+  otherApi.add(200, PRODUCT);
+  const product = await client.products.retrieve(PRODUCT_ID);
+  otherApi.add(200, PAYMENT_LINK);
+  const link = await client.paymentLinks.retrieve(PAYMENT_LINK_ID);
+
+  otherApi.add(200, PRODUCT_ARCHIVED);
+  await product.update({ status: "archived" });
+  otherApi.add(200, PAYMENT_LINK);
+  await link.update({ title: "Remera negra" });
+  otherApi.add(200, PAYMENT_LINK_INACTIVE);
+  await link.delete();
+  otherApi.add(200, linkPaymentPage([PAYMENT_ID], null));
+  const [payment] = (await link.listPayments()).data;
+  otherApi.add(200, PAYMENT_REFUNDED);
+  await payment?.refund();
+
+  assert.deepEqual(
+    otherApi.requests.slice(2).map((request) => [request.method, request.url.pathname]),
+    [
+      ["POST", `/v1/products/${PRODUCT_ID}`],
+      ["POST", `/v1/payment_links/${PAYMENT_LINK_ID}`],
+      ["DELETE", `/v1/payment_links/${PAYMENT_LINK_ID}`],
+      ["GET", `/v1/payment_links/${PAYMENT_LINK_ID}/payments`],
+      ["POST", `/v1/payments/${PAYMENT_ID}/refund`],
+    ],
+  );
+  for (const request of otherApi.requests) {
+    assert.equal(request.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  }
+  assert.deepEqual(globalApi.requests, []);
+});
+
+test("un link armado a mano usa el estilo global", async () => {
+  const api = globalAPI();
+  const link = PaymentLink.constructFrom({ object: "payment_link", id: PAYMENT_LINK_ID });
+  api.add(200, PAYMENT_LINK_INACTIVE);
+  await link.delete({ timeout: 5000 });
+  assert.deepEqual(
+    [api.last.method, api.last.url.pathname, api.last.headers.get("authorization")],
+    ["DELETE", `/v1/payment_links/${PAYMENT_LINK_ID}`, `Bearer ${TEST_KEY}`],
+  );
+  assert.deepEqual(state.timeouts, [5000]);
+});
+
+test("product.update(), link.update(), link.delete() y link.listPayments() necesitan un id", async () => {
+  const api = globalAPI();
+  const product = Product.constructFrom({ object: "product" });
+  const link = PaymentLink.constructFrom({ object: "payment_link", id: "" });
+  for (const [call, message] of [
+    [() => product.update({ name: "Otro" }), "Este Product no tiene id: no se puede actualizar."],
+    [() => link.update({ title: "Otro" }), "Este PaymentLink no tiene id: no se puede actualizar."],
+    [() => link.delete(), "Este PaymentLink no tiene id: no se puede eliminar."],
+    [() => link.listPayments(), "Este PaymentLink no tiene id: no se pueden listar sus pagos."],
+  ] as const) {
+    const error = await rejection(call());
+    assert.ok(error instanceof RangeError);
+    assert.equal(error.message, message);
+  }
+  assert.deepEqual(api.requests, []);
+});
+
+test("PaymentLink y Product leen RAYA_SECRET_KEY, la apiKey de la llamada pisa la global y, sin clave, no mandan nada", async () => {
+  const api = new MockAPI();
+  config.fetch = api.fetch;
+  process.env.RAYA_SECRET_KEY = OTHER_KEY;
+  api.add(200, PAYMENT_LINK);
+  await PaymentLink.retrieve(PAYMENT_LINK_ID);
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  config.apiKey = TEST_KEY;
+  api.add(200, PAYMENT_LINK_INACTIVE);
+  await PaymentLink.delete(PAYMENT_LINK_ID, { apiKey: OTHER_KEY });
+  assert.equal(api.last.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  delete process.env.RAYA_SECRET_KEY;
+  config.apiKey = null;
+  for (const call of [
+    () => PaymentLink.delete(PAYMENT_LINK_ID),
+    () => Product.create({ name: "Remera negra", unit_price: 15000 }),
+  ]) {
+    const error = await rejection(call());
+    assert.ok(error instanceof AuthenticationError);
+    assert.equal(error.code, "API_KEY_MISSING");
+  }
   assert.equal(api.requests.length, 2);
 });
 

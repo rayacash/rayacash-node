@@ -1090,6 +1090,222 @@ export const SANDBOX_PAYMENT_WITH_MERCHANT = {
   merchant: SANDBOX_MERCHANT_ID,
 };
 
+// Links de pago (los ejemplos de raya.cash/api/payment-links, sintéticos; los mismos en los tres
+// SDKs). Un producto recién creado, el mismo con su imagen ya en nuestro CDN, y archivado, sin
+// descripción y con centavos.
+export const PRODUCT_ID = "prod_8kJ2mNq4RsTuVwXyZaBcDeFg";
+
+export const PRODUCT = {
+  id: "prod_8kJ2mNq4RsTuVwXyZaBcDeFg",
+  object: "product",
+  status: "active",
+  name: "Remera negra",
+  description: "Algodón peinado, talle único.",
+  unit_price: 15000,
+  currency: "ARS",
+  image_url: null,
+  created_at: "2026-12-23T15:04:05Z",
+  archived_at: null,
+};
+
+export const PRODUCT_WITH_IMAGE = {
+  ...PRODUCT,
+  image_url: "https://cdn.raya.cash/rapidshared/0f1e2d3c4b5a69788796a5b4c3d2e1f0.jpg",
+};
+
+export const PRODUCT_ARCHIVED = {
+  ...PRODUCT,
+  status: "archived",
+  description: null,
+  unit_price: 15000.5,
+  archived_at: "2026-12-24T12:00:00Z",
+};
+
+// Un link con ese producto, recién creado y con todo por defecto.
+export const PAYMENT_LINK_ID = "plink_3FhJkLmNpQrStUvWxYzAbCdE";
+export const PAYMENT_LINK_ITEM_ID = "lit_7GhJkLmNpQrStUvWxYzAbCdE";
+export const PAYMENT_LINK_CHECKOUT_URL = "https://checkout.raya.cash/abcdefghjkmn";
+
+export const PAYMENT_LINK = {
+  id: "plink_3FhJkLmNpQrStUvWxYzAbCdE",
+  object: "payment_link",
+  status: "active",
+  title: "Remera negra",
+  checkout_url: "https://checkout.raya.cash/abcdefghjkmn",
+  open_amount: false,
+  items: [
+    {
+      id: "lit_7GhJkLmNpQrStUvWxYzAbCdE",
+      product: "prod_8kJ2mNq4RsTuVwXyZaBcDeFg",
+      name: "Remera negra",
+      description: "Algodón peinado, talle único.",
+      unit_price: 15000,
+      image_url: null,
+    },
+  ],
+  currency: "ARS",
+  promotion: null,
+  recurring: false,
+  max_quantity: 10,
+  max_payments: null,
+  collect: { email: false, dni: false, dni_each: false, phone: false, address: false },
+  after_payment: { type: "message", message: null, url: null },
+  sold_out: false,
+  paid_count: 0,
+  paid_amount: 0,
+  created_at: "2026-12-23T15:04:05Z",
+  deactivated_at: null,
+};
+
+// Eliminado: la respuesta de DELETE. La checkout_url es la misma.
+export const PAYMENT_LINK_INACTIVE = {
+  ...PAYMENT_LINK,
+  status: "inactive",
+  deactivated_at: "2026-12-24T12:00:00Z",
+};
+
+// Uno por pedido: un ítem suelto (product en null), una unidad y max_payments en 1.
+export const PAYMENT_LINK_ORDER = {
+  id: "plink_5KmNpQrStUvWxYzAbCdEfGhJ",
+  object: "payment_link",
+  status: "active",
+  title: "Pedido 1042",
+  checkout_url: "https://checkout.raya.cash/pqrstuvwxyz2",
+  open_amount: false,
+  items: [
+    {
+      id: "lit_9RsTuVwXyZaBcDeFgHjKmNpQ",
+      product: null,
+      name: "Pedido 1042",
+      description: "3 remeras y envío",
+      unit_price: 48500.5,
+      image_url: null,
+    },
+  ],
+  currency: "ARS",
+  promotion: null,
+  recurring: false,
+  max_quantity: 1,
+  max_payments: 1,
+  collect: { email: true, dni: false, dni_each: false, phone: true, address: true },
+  after_payment: {
+    type: "redirect",
+    message: null,
+    url: "https://tienda.example.com/pedidos/1042",
+  },
+  sold_out: false,
+  paid_count: 0,
+  paid_amount: 0,
+  created_at: "2026-12-23T15:10:00Z",
+  deactivated_at: null,
+};
+
+// Una suscripción con dos productos, un 3x2, un tope y un mensaje propio, que ya tiene pagos.
+export const PAYMENT_LINK_SUBSCRIPTION = {
+  id: "plink_6NpQrStUvWxYzAbCdEfGhJkL",
+  object: "payment_link",
+  status: "active",
+  title: "Club de vinos y 1 más",
+  checkout_url: "https://checkout.raya.cash/3456789abcde",
+  open_amount: false,
+  items: [
+    {
+      id: "lit_2BcDeFgHjKmNpQrStUvWxYzA",
+      product: "prod_4CdEfGhJkLmNpQrStUvWxYzA",
+      name: "Club de vinos",
+      description: null,
+      unit_price: 30000,
+      image_url: "https://cdn.raya.cash/rapidshared/0f1e2d3c4b5a69788796a5b4c3d2e1f0.jpg",
+    },
+    {
+      id: "lit_3DeFgHjKmNpQrStUvWxYzAbC",
+      product: "prod_5EfGhJkLmNpQrStUvWxYzAbC",
+      name: "Club de cafés",
+      description: null,
+      unit_price: 18000,
+      image_url: null,
+    },
+  ],
+  currency: "ARS",
+  promotion: { name: "3x2", buy: 3, pay: 2 },
+  recurring: true,
+  max_quantity: 6,
+  max_payments: 100,
+  collect: { email: true, dni: true, dni_each: false, phone: false, address: false },
+  after_payment: { type: "message", message: "¡Bienvenido al club!", url: null },
+  sold_out: false,
+  paid_count: 12,
+  paid_amount: 372000,
+  created_at: "2026-12-01T12:00:00Z",
+  deactivated_at: null,
+};
+
+// De monto abierto: sin ítems, quien paga elige el monto.
+export const PAYMENT_LINK_OPEN_AMOUNT = {
+  id: "plink_7QrStUvWxYzAbCdEfGhJkLmN",
+  object: "payment_link",
+  status: "active",
+  title: "Donación",
+  checkout_url: "https://checkout.raya.cash/fghjkmnpqrst",
+  open_amount: true,
+  items: [],
+  currency: "ARS",
+  promotion: null,
+  recurring: false,
+  max_quantity: 1,
+  max_payments: null,
+  collect: { email: false, dni: false, dni_each: false, phone: false, address: false },
+  after_payment: { type: "message", message: null, url: null },
+  sold_out: false,
+  paid_count: 0,
+  paid_amount: 0,
+  created_at: "2026-12-23T15:04:05Z",
+  deactivated_at: null,
+};
+
+// Un pago del link: un Payment como cualquiera, y su metadata dice de qué link y de qué ítem es. La
+// description la arma la API, external_reference no tiene y return_url es la página del link.
+export const LINK_PAYMENT_METADATA = {
+  payment_link: "plink_3FhJkLmNpQrStUvWxYzAbCdE",
+  item: "lit_7GhJkLmNpQrStUvWxYzAbCdE",
+  quantity: 1,
+};
+export const LINK_PAYMENT = {
+  ...PAYMENT_SUCCEEDED,
+  description: "Remera negra × 1",
+  external_reference: null,
+  return_url: "https://checkout.raya.cash/abcdefghjkmn",
+  metadata: LINK_PAYMENT_METADATA,
+};
+
+export function productPage(ids: string[], nextCursor: string | null): Record<string, unknown> {
+  return {
+    object: "list",
+    data: ids.map((id) => ({ ...PRODUCT, id })),
+    has_more: nextCursor !== null,
+    next_cursor: nextCursor,
+  };
+}
+
+export function paymentLinkPage(ids: string[], nextCursor: string | null): Record<string, unknown> {
+  return {
+    object: "list",
+    data: ids.map((id) => ({ ...PAYMENT_LINK, id })),
+    has_more: nextCursor !== null,
+    next_cursor: nextCursor,
+  };
+}
+
+/** Los pagos de un link: una página de `Payment`. */
+export function linkPaymentPage(ids: string[], nextCursor: string | null): Record<string, unknown> {
+  return {
+    object: "list",
+    data: ids.map((id) => ({ ...LINK_PAYMENT, id })),
+    has_more: nextCursor !== null,
+    next_cursor: nextCursor,
+  };
+}
+
 // Cuentas dedicadas (los datos de ejemplo de raya.cash/api/dedicated-accounts, sintéticos): la
 // cuenta de un cliente que acepta solo 45000, con el CVU de demoCvu("api-reference-cuenta-
 // dedicada") de raya-web, que no puede existir, y un alias con guion bajo (tampoco), y las
@@ -1101,7 +1317,8 @@ export const DEDICATED_ACCOUNT_OTHER_CVU = "0000123391193620107420";
 export const DEDICATED_TRANSFER_RECEIVED_ID = "dat_7Qm2Xv9Kp4Rt8Wz1Lc6Nb3Hd";
 export const DEDICATED_TRANSFER_RETURNED_ID = "dat_2Fj8Tn5Yq1Ws7Kd4Mx9Pb6Rg";
 
-// Recién creada: 201, active. No tiene id: la identifica su cvu.
+// Recién creada: 201, active. No tiene id: la identifica su cvu. Es de un negocio sin vencimiento:
+// expires_at en null, como en todas las de acá.
 export const DEDICATED_ACCOUNT_ACTIVE = {
   cvu: "0000123360268641645335",
   object: "dedicated_account",
@@ -1115,6 +1332,7 @@ export const DEDICATED_ACCOUNT_ACTIVE = {
   external_reference: "cliente-8812",
   metadata: { cliente_id: "8812" },
   created_at: "2026-10-24T13:05:12Z",
+  expires_at: null,
   closed_at: null,
   closed_by: null,
 };
@@ -1160,6 +1378,7 @@ export const DEDICATED_ACCOUNT_SINGLE_USE_USED = {
   external_reference: "cliente-9031",
   metadata: { cliente_id: "9031" },
   created_at: "2026-10-24T13:10:44Z",
+  expires_at: null,
   closed_at: "2026-10-24T16:45:09Z",
   closed_by: "single_use",
 };

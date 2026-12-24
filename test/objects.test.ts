@@ -15,6 +15,8 @@ import {
   Merchant,
   OAuthToken,
   Payment,
+  PaymentLink,
+  Product,
   PspBalance,
   PspCustomer,
   PspCustomerBalance,
@@ -58,6 +60,9 @@ import {
   INVOICE_PENDING,
   INVOICE_REJECTED,
   INVOICE_TYPE_C_ISSUED,
+  LINK_PAYMENT,
+  LINK_PAYMENT_METADATA,
+  linkPaymentPage,
   MERCHANT_ACTIVE,
   MERCHANT_DEACTIVATED_BY_RAYA,
   MERCHANT_ID,
@@ -67,6 +72,14 @@ import {
   MERCHANT_UPDATED,
   OAUTH_TOKEN,
   ORDER_SUCCEEDED,
+  PAYMENT_LINK,
+  PAYMENT_LINK_CHECKOUT_URL,
+  PAYMENT_LINK_ID,
+  PAYMENT_LINK_INACTIVE,
+  PAYMENT_LINK_ITEM_ID,
+  PAYMENT_LINK_OPEN_AMOUNT,
+  PAYMENT_LINK_ORDER,
+  PAYMENT_LINK_SUBSCRIPTION,
   PAYMENT_OPEN_PENDING,
   PAYMENT_OPEN_SUCCEEDED,
   PAYMENT_PENDING,
@@ -75,6 +88,10 @@ import {
   PAYMENT_WITH_MERCHANT,
   PAYOUT_COMPLETED,
   PAYOUT_PENDING,
+  PRODUCT,
+  PRODUCT_ARCHIVED,
+  PRODUCT_ID,
+  PRODUCT_WITH_IMAGE,
   PSP_BALANCE,
   PSP_COMPANY_VERIFYING,
   PSP_CUSTOMER_ACTIVE,
@@ -980,10 +997,275 @@ test("user.merchant (el negocio de la cuenta conectada, sin object) no es un Mer
   assert.deepEqual(user.toJSON(), USER);
 });
 
+// --- Links de pago ----------------------------------------------------------------------------
+
+// Las 10 claves de un producto, en el orden de la API.
+const PRODUCT_KEYS = [
+  "id",
+  "object",
+  "status",
+  "name",
+  "description",
+  "unit_price",
+  "currency",
+  "image_url",
+  "created_at",
+  "archived_at",
+];
+
+// Las 19 claves de un link de pago, en el orden de la API.
+const PAYMENT_LINK_KEYS = [
+  "id",
+  "object",
+  "status",
+  "title",
+  "checkout_url",
+  "open_amount",
+  "items",
+  "currency",
+  "promotion",
+  "recurring",
+  "max_quantity",
+  "max_payments",
+  "collect",
+  "after_payment",
+  "sold_out",
+  "paid_count",
+  "paid_amount",
+  "created_at",
+  "deactivated_at",
+];
+
+const PAYMENT_LINKS = [
+  PAYMENT_LINK,
+  PAYMENT_LINK_INACTIVE,
+  PAYMENT_LINK_ORDER,
+  PAYMENT_LINK_SUBSCRIPTION,
+  PAYMENT_LINK_OPEN_AMOUNT,
+];
+
+test("un producto es su clase, con acceso por propiedad y sus null", () => {
+  const product = convert(PRODUCT);
+  assert.equal(product.constructor, Product);
+  assert.equal(Product.OBJECT_NAME, "product");
+  assert.equal(product instanceof RayaObject, true); // sin assert.ok: el instanceof achicaría el any
+  assert.equal(product.id, PRODUCT_ID);
+  assert.equal(product.unit_price, 15000);
+  assert.equal(product.currency, "ARS");
+  assert.deepEqual(
+    [product.status, product.image_url, product.archived_at],
+    ["active", null, null],
+  );
+  // La imagen, cuando la procesamos: una URL de nuestro CDN.
+  assert.match(convert(PRODUCT_WITH_IMAGE).image_url, /^https:\/\/cdn\.raya\.cash\//);
+  const archived = convert(PRODUCT_ARCHIVED);
+  assert.deepEqual(
+    [archived.status, archived.description, archived.unit_price, archived.archived_at],
+    ["archived", null, 15000.5, "2026-12-24T12:00:00Z"],
+  );
+});
+
+test("un producto queda como el JSON crudo y en su orden (10 claves)", () => {
+  assert.equal(PRODUCT_KEYS.length, 10);
+  for (const fixture of [PRODUCT, PRODUCT_WITH_IMAGE, PRODUCT_ARCHIVED]) {
+    assert.deepEqual(Object.keys(fixture), PRODUCT_KEYS);
+    const product = convert(fixture);
+    assert.equal(JSON.stringify(product), JSON.stringify(fixture));
+    assert.deepEqual(product.toJSON(), fixture);
+    assert.deepEqual({ ...product }, fixture);
+    assert.deepEqual(Object.keys(product), PRODUCT_KEYS);
+  }
+});
+
+test("un link de pago es su clase, con acceso por propiedad", () => {
+  const link = convert(PAYMENT_LINK);
+  assert.equal(link.constructor, PaymentLink);
+  assert.equal(PaymentLink.OBJECT_NAME, "payment_link");
+  assert.equal(link instanceof RayaObject, true); // sin assert.ok: el instanceof achicaría el any
+  assert.equal(link.id, PAYMENT_LINK_ID);
+  assert.equal(link.checkout_url, PAYMENT_LINK_CHECKOUT_URL);
+  assert.deepEqual(
+    [link.status, link.open_amount, link.recurring, link.max_quantity, link.sold_out],
+    ["active", false, false, 10, false],
+  );
+  // Sin promoción, sin tope y sin eliminar: null.
+  assert.deepEqual([link.promotion, link.max_payments, link.deactivated_at], [null, null, null]);
+  // Eliminado: la misma checkout_url.
+  const inactive = convert(PAYMENT_LINK_INACTIVE);
+  assert.deepEqual(
+    [inactive.status, inactive.deactivated_at, inactive.checkout_url],
+    ["inactive", "2026-12-24T12:00:00Z", PAYMENT_LINK_CHECKOUT_URL],
+  );
+});
+
+test("un link de pago queda como el JSON crudo y en su orden (19 claves)", () => {
+  assert.equal(PAYMENT_LINK_KEYS.length, 19);
+  for (const fixture of PAYMENT_LINKS) {
+    assert.deepEqual(Object.keys(fixture), PAYMENT_LINK_KEYS);
+    const link = convert(fixture);
+    // Byte a byte: también el orden de las claves de lo que va adentro.
+    assert.equal(JSON.stringify(link), JSON.stringify(fixture));
+    assert.deepEqual(link.toJSON(), fixture);
+    assert.deepEqual({ ...link }, fixture);
+    assert.deepEqual(Object.keys(link), PAYMENT_LINK_KEYS);
+  }
+});
+
+test("los ítems, collect, after_payment y promotion de un link son objetos comunes", () => {
+  const link = convert(PAYMENT_LINK_SUBSCRIPTION);
+  assert.ok(Array.isArray(link.items));
+  assert.equal(link.items.length, 2);
+  for (const item of link.items) {
+    assert.equal(Object.getPrototypeOf(item), Object.prototype);
+    assert.deepEqual(Object.keys(item), [
+      "id",
+      "product",
+      "name",
+      "description",
+      "unit_price",
+      "image_url",
+    ]);
+  }
+  assert.deepEqual(
+    link.items.map((item: PaymentLink.Item) => [item.name, item.unit_price]),
+    [
+      ["Club de vinos", 30000],
+      ["Club de cafés", 18000],
+    ],
+  );
+  for (const [value, expected] of [
+    [link.promotion, { name: "3x2", buy: 3, pay: 2 }],
+    [link.collect, { email: true, dni: true, dni_each: false, phone: false, address: false }],
+    [link.after_payment, { type: "message", message: "¡Bienvenido al club!", url: null }],
+  ]) {
+    assert.equal(Object.getPrototypeOf(value), Object.prototype);
+    assert.equal(value instanceof RayaObject, false);
+    assert.deepEqual(value, expected);
+    assert.deepEqual(Object.keys(value), Object.keys(expected));
+  }
+  assert.deepEqual([link.recurring, link.paid_count, link.paid_amount], [true, 12, 372000]);
+});
+
+test("los null de un link: un ítem suelto no tiene product, y promotion es null si no hay", () => {
+  const order = convert(PAYMENT_LINK_ORDER);
+  assert.equal(order.promotion, null);
+  const [item] = order.items;
+  assert.deepEqual([item.product, item.image_url], [null, null]);
+  assert.deepEqual(
+    [item.name, item.description, item.unit_price],
+    ["Pedido 1042", "3 remeras y envío", 48500.5],
+  );
+  assert.deepEqual([order.max_quantity, order.max_payments], [1, 1]);
+  assert.deepEqual(order.after_payment, {
+    type: "redirect",
+    message: null,
+    url: "https://tienda.example.com/pedidos/1042",
+  });
+  // El de un producto trae su id, no el Product: no se hidrata.
+  const [listed] = convert(PAYMENT_LINK).items;
+  assert.deepEqual([listed.id, listed.product], [PAYMENT_LINK_ITEM_ID, PRODUCT_ID]);
+  // Uno de monto abierto no tiene ítems: [], nunca null.
+  const open = convert(PAYMENT_LINK_OPEN_AMOUNT);
+  assert.equal(open.open_amount, true);
+  assert.deepEqual(open.items, []);
+  assert.equal(open.promotion, null);
+});
+
+test("un producto y un link conservan los campos desconocidos, y sus métodos no son campos", () => {
+  const extra = { campo_nuevo: "x", otro: [{ object: "algo_nuevo", x: 2 }] };
+  for (const [fixture, cls, keys, methods] of [
+    [PRODUCT, Product, PRODUCT_KEYS, ["update"]],
+    [PAYMENT_LINK, PaymentLink, PAYMENT_LINK_KEYS, ["update", "delete", "listPayments"]],
+  ] as const) {
+    const obj = convert({ ...fixture, ...extra });
+    assert.equal(obj.constructor, cls);
+    assert.equal(obj.campo_nuevo, "x");
+    assert.equal(obj.otro[0].constructor, RayaObject);
+    assert.equal(obj.otro[0].x, 2);
+    // Los métodos son de la clase: ni el JSON ni el spread los traen.
+    for (const method of methods) {
+      assert.equal(typeof obj[method], "function", method);
+      assert.equal(Object.hasOwn(obj, method), false, method);
+    }
+    assert.deepEqual(Object.keys(obj), [...keys, "campo_nuevo", "otro"]);
+  }
+  // También adentro de un ítem, y un status que el SDK no conoce pasa tal cual.
+  const link = convert({
+    ...PAYMENT_LINK,
+    status: "paused",
+    items: [{ ...PAYMENT_LINK.items[0], stock: 4 }],
+  });
+  assert.equal(link.constructor, PaymentLink);
+  assert.equal(link.status, "paused");
+  assert.equal(link.items[0].stock, 4);
+});
+
+test("console.log de un producto y de un link muestra la clase y los campos, no el cliente ni la respuesta", () => {
+  const product = util.inspect(convert(PRODUCT));
+  assert.ok(product.startsWith("Product {"));
+  assert.match(product, /name: 'Remera negra'/);
+  const link = util.inspect(convert(PAYMENT_LINK));
+  assert.ok(link.startsWith("PaymentLink {"));
+  assert.match(link, /checkout_url: 'https:\/\/checkout\.raya\.cash\/abcdefghjkmn'/);
+  for (const shown of [product, link]) assert.doesNotMatch(shown, /lastResponse|requestor/);
+});
+
+test("una lista de productos, una de links y una de los pagos de un link hidratan cada elemento", () => {
+  const list = (data: unknown[]) => ({ object: "list", data, has_more: false, next_cursor: null });
+  for (const [fixture, cls, length] of [
+    [list([PRODUCT, PRODUCT_ARCHIVED]), Product, 2],
+    [list(PAYMENT_LINKS), PaymentLink, 5],
+    [linkPaymentPage(["a", "b", "c"], null), Payment, 3], // los pagos de un link son Payment
+  ] as const) {
+    const page = convert(fixture);
+    assert.equal(page.constructor, ListObject);
+    assert.deepEqual(
+      [...page].map((item: RayaObject) => item.constructor),
+      Array.from({ length }, () => cls),
+    );
+    assert.deepEqual(JSON.parse(JSON.stringify(page)), fixture);
+  }
+});
+
+test("un pago de un link es un Payment como cualquiera: su metadata dice de qué link y qué ítem es", () => {
+  assert.deepEqual(Object.keys(LINK_PAYMENT), PAYMENT_KEYS);
+  const payment = convert(LINK_PAYMENT);
+  assert.equal(payment.constructor, Payment);
+  assert.deepEqual(payment.metadata, LINK_PAYMENT_METADATA);
+  assert.deepEqual(payment.metadata, {
+    payment_link: PAYMENT_LINK_ID,
+    item: PAYMENT_LINK_ITEM_ID,
+    quantity: 1, // un número, no un texto
+  });
+  assert.equal(Object.getPrototypeOf(payment.metadata), Object.prototype);
+  // El evento es el payment.succeeded de siempre.
+  const event = Event.constructFrom({
+    ...EVENT_PAYMENT_SUCCEEDED,
+    data: { object: LINK_PAYMENT },
+  });
+  assert.equal(event.type, "payment.succeeded");
+  assert.ok(event.data.object instanceof Payment);
+  assert.equal(event.data.object.metadata.payment_link, PAYMENT_LINK_ID);
+  assert.equal(Number(event.data.object.metadata.quantity), 1);
+});
+
+test("Product.constructFrom y PaymentLink.constructFrom arman el objeto sin respuesta HTTP", () => {
+  const product = Product.constructFrom(PRODUCT);
+  assert.equal(product.constructor, Product);
+  assert.equal(product.lastResponse, null);
+  const link = PaymentLink.constructFrom(PAYMENT_LINK_ORDER);
+  assert.equal(link.constructor, PaymentLink);
+  assert.equal(link.items[0]?.product, null);
+  assert.equal(link.lastResponse, null);
+  // Sin object, constructFrom igual arma la clase que lo llama.
+  assert.equal(Product.constructFrom({ id: PRODUCT_ID }).constructor, Product);
+  assert.equal(PaymentLink.constructFrom({ id: PAYMENT_LINK_ID }).constructor, PaymentLink);
+});
+
 // --- Cuentas dedicadas ------------------------------------------------------------------------
 
-// Las 14 claves de una cuenta dedicada, en el orden de la API: sin id (la identifica su cvu), y
-// single_use justo después de amount.
+// Las 15 claves de una cuenta dedicada, en el orden de la API: sin id (la identifica su cvu),
+// single_use justo después de amount y expires_at justo después de created_at.
 const DEDICATED_ACCOUNT_KEYS = [
   "cvu",
   "object",
@@ -997,6 +1279,7 @@ const DEDICATED_ACCOUNT_KEYS = [
   "external_reference",
   "metadata",
   "created_at",
+  "expires_at",
   "closed_at",
   "closed_by",
 ];
@@ -1068,8 +1351,38 @@ test("closed_by es un string abierto: un valor que el SDK no conoce pasa tal cua
   assert.deepEqual(Object.keys(account), DEDICATED_ACCOUNT_KEYS);
 });
 
-test("una cuenta dedicada queda como el JSON crudo y en su orden (14 claves, sin id)", () => {
-  assert.equal(DEDICATED_ACCOUNT_KEYS.length, 14);
+test("expires_at: null en una cuenta sin vencimiento, o hasta cuándo el CVU es de esa cuenta", () => {
+  const account = convert(DEDICATED_ACCOUNT_ACTIVE);
+  assert.equal(account.expires_at, null);
+  assert.equal(JSON.parse(JSON.stringify(account)).expires_at, null); // null, no ausente
+  // De un negocio con vencimiento: una fecha, tal como vino.
+  const expiresAt = "2026-11-23T13:05:12Z";
+  const fixture = { ...DEDICATED_ACCOUNT_ACTIVE, expires_at: expiresAt };
+  const dated = convert(fixture);
+  assert.equal(dated.constructor, DedicatedAccount);
+  assert.equal(dated.expires_at, expiresAt);
+  assert.deepEqual(dated.toJSON(), fixture);
+  assert.deepEqual(Object.keys(dated), DEDICATED_ACCOUNT_KEYS);
+  // Vencida: la cerramos, con closed_by en expired.
+  const expired = convert({
+    ...fixture,
+    status: "closed",
+    closed_at: expiresAt,
+    closed_by: "expired",
+  });
+  assert.deepEqual(
+    [expired.status, expired.expires_at, expired.closed_at, expired.closed_by],
+    ["closed", expiresAt, expiresAt, "expired"],
+  );
+  // Un webhook reenviado de antes de que existiera el campo se arma igual, sin la clave.
+  const { expires_at: _, ...before } = DEDICATED_ACCOUNT_ACTIVE;
+  const old = convert(before);
+  assert.equal(old.constructor, DedicatedAccount);
+  assert.equal(Object.hasOwn(old, "expires_at"), false);
+});
+
+test("una cuenta dedicada queda como el JSON crudo y en su orden (15 claves, sin id)", () => {
+  assert.equal(DEDICATED_ACCOUNT_KEYS.length, 15);
   for (const fixture of [
     DEDICATED_ACCOUNT_ACTIVE,
     DEDICATED_ACCOUNT_CLOSED,

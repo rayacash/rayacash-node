@@ -185,8 +185,7 @@ const CUSTOMERS_PATH = "/v1/psp/customers";
 const TRANSFERS_PATH = "/v1/psp/transfers";
 const CUSTOMER = "psp.customer";
 const TRANSFER = "psp.transfer";
-// El espejo de pspexternal/api_params.py de la API (CREATE_FIELDS, LIST_CUSTOMER_FIELDS,
-// TRANSFER_FIELDS y LIST_TRANSFER_FIELDS): en ese orden viajan el body y la query.
+// El espejo de la API: en ese orden viajan el body y la query.
 const CREATE_PARAMS = [
   "identity_verification",
   "tax_id",

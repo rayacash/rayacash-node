@@ -50,8 +50,8 @@ export interface InvoiceListParams {
 
 const PATH = "/v1/invoices";
 const OBJECT = "invoice";
-// Las dos listas son el espejo de la API (facturador/api_params.py): en ese orden viajan el body y
-// la query. La lista no filtra por DNI: sería un dato personal en la URL.
+// Las dos listas son el espejo de la API: en ese orden viajan el body y la query. La lista no filtra
+// por DNI: sería un dato personal en la URL.
 const CREATE_PARAMS = ["dni", "amount", "metadata"] as const;
 const LIST_PARAMS = ["status", "created_gte", "created_lt", "limit", "cursor"] as const;
 

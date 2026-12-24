@@ -42,8 +42,8 @@ export interface MerchantListParams {
 
 const PATH = "/v1/payments/merchants";
 const OBJECT = "merchant";
-// El espejo de la API (publicapi/merchant_params.py): en ese orden viajan el body y la query. La
-// lista no filtra por tax_id: sería un dato personal en la URL.
+// El espejo de la API: en ese orden viajan el body y la query. La lista no filtra por tax_id: sería
+// un dato personal en la URL.
 const CREATE_PARAMS = ["name", "descriptor", "tax_id"] as const;
 const UPDATE_PARAMS = ["name", "descriptor"] as const;
 const LIST_PARAMS = ["status", "limit", "cursor"] as const;

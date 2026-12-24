@@ -84,7 +84,7 @@ export class APIConnectionError extends RayaError {
    * dos veces. Los tres que no la llevan tampoco, cada uno por lo suyo: el `code` de `oauth.token`
    * se canjea una sola vez, simular de nuevo un pago de prueba
    * (`testHelpers.payments.simulateTransfer`) responde `PAYMENT_NOT_PENDING` y una conciliación
-   * (`reconciliations.create`) solo consulta.
+   * (`reconciliations.create`) solo consulta. Un GET solo lee y un DELETE es idempotente.
    */
   shouldRetry: boolean;
 

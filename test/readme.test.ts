@@ -1,4 +1,5 @@
-// Los ejemplos del README, de examples/ y de scripts/ tienen que compilar (y uno, correr).
+// Los ejemplos del README, de examples/ y de scripts/ tienen que compilar, y los de los tests sin
+// red y los de los links de pago, correr (contra una API falsa).
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -8,12 +9,27 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { WebhookSignature } from "../src/index.ts";
 import {
   DEDICATED_TRANSFER_RECEIVED,
+  EVENT_PAYMENT_SUCCEEDED,
+  LINK_PAYMENT,
+  linkPaymentPage,
   MERCHANT_OTHER_INACTIVE,
   MERCHANT_TAX_ID,
+  PAYMENT_LINK,
+  PAYMENT_LINK_CHECKOUT_URL,
+  PAYMENT_LINK_ID,
+  PAYMENT_LINK_INACTIVE,
+  PAYMENT_LINK_ITEM_ID,
+  PAYMENT_LINK_ORDER,
+  PAYMENT_SUCCEEDED,
+  PRODUCT,
+  PRODUCT_ID,
+  paymentLinkPage,
+  WEBHOOK_SECRET,
 } from "./fixtures.ts";
-import { isolate } from "./helpers.ts";
+import { isolate, MockAPI, rejection, TEST_KEY } from "./helpers.ts";
 
 isolate();
 
@@ -598,12 +614,12 @@ function taxIdIsValid(taxId: string): boolean {
 }
 
 test("la sección Merchants: después de Paginación, en el índice y con la referencia", () => {
-  // Desde la 1.6.0 la sigue «Cuentas dedicadas» (antes, «Identidad»).
+  // Desde la 1.8.0 la sigue «Links de pago» (antes, «Cuentas dedicadas»).
   assert.ok(
     README.includes(
-      "\n- [Paginación](#paginación)\n- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n",
+      "\n- [Paginación](#paginación)\n- [Merchants](#merchants)\n- [Links de pago](#links-de-pago)\n",
     ),
-    "falta en el índice, entre Paginación y Cuentas dedicadas",
+    "falta en el índice, entre Paginación y Links de pago",
   );
   const start = README.indexOf("\n## Merchants\n");
   assert.ok(README.indexOf("\n## Paginación\n") < start, "va después de «Paginación»");
@@ -625,6 +641,7 @@ test("la sección Merchants: después de Paginación, en el índice y con la ref
     "`error.data.limit` en `daily`",
     '`code === "MERCHANT_NOT_FOUND"` y `error.param` en `merchant`',
     '`code === "MERCHANT_STATUS_CONFLICT"`',
+    "sale con uno a nombre de tu nombre comercial",
     "`payment.merchant ?? null`",
     "existe desde la 1.5.0",
     MERCHANT_EXAMPLE,
@@ -821,13 +838,14 @@ function changelogVersions(): string[] {
   return [...changelog.matchAll(/^## (\d+\.\d+\.\d+)$/gm)].map((match) => match[1] ?? "");
 }
 
-test("la sección Cuentas dedicadas: después de Merchants, en el índice y con la referencia", () => {
-  // Desde la 1.7.0 la sigue «Conciliación» (antes, «Identidad»).
+test("la sección Cuentas dedicadas: después de Links de pago, en el índice y con la referencia", () => {
+  // Desde la 1.7.0 la sigue «Conciliación» (antes, «Identidad») y desde la 1.8.0 va después de
+  // «Links de pago» (antes, «Merchants»).
   assert.ok(
     README.includes(
-      "\n- [Merchants](#merchants)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n- [Conciliación](#conciliación)\n",
+      "\n- [Links de pago](#links-de-pago)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n- [Conciliación](#conciliación)\n",
     ),
-    "falta en el índice, entre Merchants y Conciliación",
+    "falta en el índice, entre Links de pago y Conciliación",
   );
   const start = README.indexOf("\n## Cuentas dedicadas\n");
   assert.ok(README.indexOf("\n## Merchants\n") < start, "va después de «Merchants»");
@@ -922,16 +940,42 @@ test("la sección Cuentas dedicadas: las de un solo uso (single_use), con lo que
   ]) {
     assert.ok(bullet.includes(text), text);
   }
-  // closed_by suma single_use y es un string abierto; single_use lo valida la API.
+  // closed_by suma single_use y expired, y es un string abierto; single_use lo valida la API.
   const closed = section.split("\n").find((line) => line.startsWith("| `closed` |")) ?? "";
   assert.ok(
     closed.includes(
-      "`account` (vos), `raya` (nosotros) o `single_use` (era de un solo uso y ya aceptamos su " +
-        "transferencia); es un string abierto",
+      "`account` (vos), `raya` (nosotros), `single_use` (era de un solo uso y ya aceptamos su " +
+        "transferencia) o `expired` (venció: seguía `active` a su `expires_at` y la cerramos); es " +
+        "un string abierto",
     ),
     closed,
   );
   assert.ok(section.includes("que `single_use` sea `true` o `false`"));
+});
+
+test("las cuentas dedicadas: el CVU y su alias no se reusan, salvo con vencimiento, y el titular es el nombre comercial", () => {
+  const section = readmeSection("Cuentas dedicadas");
+  for (const text of [
+    "El CVU y su alias no se reusan, tampoco después de cerrarla, salvo que tu negocio tenga " +
+      "vencimiento: después de `expires_at` pueden pasar a otra cuenta tuya.",
+    "Con vencimiento, una cuenta la identifican su `cvu` y su `created_at`; si ya venció, no la " +
+      "cierres por su CVU: cerrarías la que hoy lo tiene.",
+    "el titular que ve quien transfiere: tu nombre comercial cuando creaste la cuenta. No cambia " +
+      "después.",
+    "- **Crear** necesita tu negocio configurado y con su nombre comercial aprobado: si no, " +
+      '`PermissionDeniedError` con `code === "MERCHANT_NOT_CONFIGURED"` o, si solo falta el nombre ' +
+      'comercial, `code === "BUSINESS_NAME_REQUIRED"`.',
+  ]) {
+    assert.ok(section.includes(text), text);
+  }
+  // Lo mismo en el ejemplo y en los JSDoc (llegan a dist/*.d.ts), y en ningún lado lo de antes.
+  const before = /nunca usó nadie|vuelven? a usar|RAYA CASH|o de Raya Cash/;
+  assert.doesNotMatch(README, before);
+  for (const file of [DEDICATED_EXAMPLE, ...DEDICATED_SOURCES.slice(0, 2)]) {
+    const text = flatComments(readFileSync(path.join(ROOT, file), "utf8"));
+    assert.match(text, /no se reusan?, .*?salvo que tu negocio tenga vencimiento/i, file);
+    assert.doesNotMatch(text, before, file);
+  }
 });
 
 test("la sección Cuentas dedicadas sigue el flujo en orden", () => {
@@ -987,14 +1031,19 @@ test("las cuentas dedicadas en «Antes de empezar», «Errores», «Idempotencia
   }
   // Sin habilitación por cuenta: API_NOT_ENABLED va solo entre los errores de la sección.
   assert.doesNotMatch(item, /API_NOT_ENABLED|habilit|piloto/i, item);
-  // «Errores»: cada código cierra su fila, como en el catálogo.
+  // «Errores»: cada código en su fila, en el orden del catálogo (desde la 1.8.0, a los 404 los
+  // cierran los de los links de pago).
   const errors = readmeSection("Errores");
   const codes = (start: string): string[] => {
     const row = errors.split("\n").find((line) => line.startsWith(start)) ?? "";
     return (row.split(" | ")[2] ?? "").split(", ");
   };
   const notFound = codes("| `NotFoundError` (subclase de la anterior) | 404 | ");
-  assert.deepEqual(notFound.slice(-2), ["`MERCHANT_NOT_FOUND`", "`DEDICATED_ACCOUNT_NOT_FOUND`"]);
+  assert.ok(notFound.includes("`DEDICATED_ACCOUNT_NOT_FOUND`"), String(notFound));
+  assert.equal(
+    notFound.indexOf("`DEDICATED_ACCOUNT_NOT_FOUND`"),
+    notFound.indexOf("`MERCHANT_NOT_FOUND`") + 1,
+  );
   const unprocessable = codes("| `UnprocessableEntityError` | 422 | ");
   assert.deepEqual(unprocessable.slice(-2), ["`DESCRIPTOR_REJECTED`", "`ALIAS_UNAVAILABLE`"]);
   assert.ok(
@@ -1084,6 +1133,13 @@ test("las cuentas dedicadas: sin un caso de uso puntual, «piloto», habilitaci�
   assert.ok(read(DEDICATED_EXAMPLE).includes("ATENCIÓN: crea un CVU real"));
   // El CUIT o CUIL de quien paga, en las fixtures, tiene el verificador cambiado a propósito.
   assert.equal(taxIdIsValid(DEDICATED_TRANSFER_RECEIVED.payer.tax_id), false);
+});
+
+test("los comentarios de src/ (llegan a dist/) no nombran archivos de la API ni un CVU a nombre de Raya Cash", () => {
+  for (const name of readdirSync(path.join(ROOT, "src"))) {
+    const text = flatComments(readFileSync(path.join(ROOT, "src", name), "utf8"));
+    assert.doesNotMatch(text, /\.py\b|publicapi|RAYA CASH|o de Raya Cash/, name);
+  }
 });
 
 test("el CHANGELOG: las cuentas dedicadas en la 1.6.0, debajo de lo que ya estaba", () => {
@@ -1470,7 +1526,7 @@ test("la conciliación: el JSDoc de destination (llega a dist/*.d.ts) dice a qu�
 
 test("el CHANGELOG: la 1.7.0, arriba de la 1.6.2, suma la conciliación", () => {
   const versions = changelogVersions();
-  assert.deepEqual(versions.slice(0, 2), ["1.7.0", "1.6.2"]);
+  assert.equal(versions[versions.indexOf("1.7.0") + 1], "1.6.2");
   const entry = changelogEntry("1.7.0");
   for (const text of [
     "Conciliación: consultá por su COELSA ID una transferencia que te hicieron",
@@ -1496,6 +1552,721 @@ test("el CHANGELOG: la 1.7.0, arriba de la 1.6.2, suma la conciliación", () => 
   ]) {
     assert.ok(entry.includes(text), text);
   }
+});
+
+// Los links de pago (1.8.0): la sección, su ejemplo, su entrada del CHANGELOG y su código.
+const PAYMENT_LINKS_EXAMPLE = path.join("examples", "links-de-pago.mjs");
+const PAYMENT_LINKS_SOURCES = [
+  path.join("src", "product.ts"),
+  path.join("src", "productService.ts"),
+  path.join("src", "paymentLink.ts"),
+  path.join("src", "paymentLinkService.ts"),
+];
+// Los 10 métodos, con su endpoint y lo que devuelven.
+const PAYMENT_LINKS_METHODS: Array<[string, string, string]> = [
+  ["products.create(params, options?)", "POST /v1/products", "Product"],
+  ["products.retrieve(productId, options?)", "GET /v1/products/:id", "Product"],
+  ["products.list(params?, options?)", "GET /v1/products", "ListObject<Product>"],
+  ["products.update(productId, params, options?)", "POST /v1/products/:id", "Product"],
+  ["paymentLinks.create(params, options?)", "POST /v1/payment_links", "PaymentLink"],
+  ["paymentLinks.retrieve(paymentLinkId, options?)", "GET /v1/payment_links/:id", "PaymentLink"],
+  ["paymentLinks.list(params?, options?)", "GET /v1/payment_links", "ListObject<PaymentLink>"],
+  [
+    "paymentLinks.update(paymentLinkId, params, options?)",
+    "POST /v1/payment_links/:id",
+    "PaymentLink",
+  ],
+  ["paymentLinks.delete(paymentLinkId, options?)", "DELETE /v1/payment_links/:id", "PaymentLink"],
+  [
+    "paymentLinks.listPayments(paymentLinkId, params?, options?)",
+    "GET /v1/payment_links/:id/payments",
+    "ListObject<Payment>",
+  ],
+];
+// Lo que pide collect no viaja por la API ni por los webhooks: con estas palabras, en todos lados.
+const COLLECT_PRIVACY = "no llegan por la API ni por los webhooks";
+
+/** Los bloques ```js de un texto. */
+function jsBlocks(text: string): string[] {
+  return [...text.matchAll(/```js\n([\s\S]*?)```/g)].map((match) => match[1] ?? "");
+}
+
+/** Un comentario de varias líneas, en una sola: sin los « * » ni los « // » del comienzo. */
+function flatComments(text: string): string {
+  return text.replace(/\n\s*(?:\*(?!\/)|\/\/)\s?/g, " ").replace(/ +/g, " ");
+}
+
+/** La fila de una clase en la tabla de «Errores»: sus códigos y «Qué hacer». */
+function errorsRow(start: string): { codes: string[]; whatToDo: string } {
+  const row =
+    readmeSection("Errores")
+      .split("\n")
+      .find((line) => line.startsWith(start)) ?? "";
+  const [, , codes = "", whatToDo = ""] = row.split(" | ");
+  return { codes: codes.split(", ").map((code) => code.replaceAll("`", "")), whatToDo };
+}
+
+let moduleCount = 0;
+
+/**
+ * Corre un ejemplo de verdad: `rayacash` es src/, el fetch global es la API falsa y la clave está en
+ * RAYA_SECRET_KEY. Cada vez va en un archivo nuevo: un import repetido no vuelve a correr.
+ */
+async function runExample(
+  source: string,
+  api: MockAPI,
+  args: string[] = [],
+): Promise<{ exports: Record<string, unknown>; lines: string[]; exitCode: unknown }> {
+  moduleCount += 1;
+  const file = path.join(TMP, `ejemplo-${moduleCount}.mjs`);
+  const sdk = pathToFileURL(path.join(ROOT, "src", "index.ts")).href;
+  writeFileSync(file, source.replaceAll('from "rayacash"', `from "${sdk}"`));
+  const original = {
+    argv: process.argv,
+    exitCode: process.exitCode,
+    fetch: globalThis.fetch,
+    log: console.log,
+  };
+  const lines: string[] = [];
+  globalThis.fetch = api.fetch as typeof globalThis.fetch;
+  console.log = (...values: unknown[]) => {
+    lines.push(values.map(String).join(" "));
+  };
+  process.argv = [process.execPath, file, ...args];
+  process.exitCode = undefined;
+  process.env.RAYA_SECRET_KEY = TEST_KEY;
+  try {
+    const exports = await import(pathToFileURL(file).href);
+    return { exports, lines, exitCode: process.exitCode };
+  } finally {
+    globalThis.fetch = original.fetch;
+    console.log = original.log;
+    process.argv = original.argv;
+    process.exitCode = original.exitCode;
+  }
+}
+
+/** Cada request como «MÉTODO /ruta?query». */
+function routes(api: MockAPI): string[] {
+  return api.requests.map(({ method, url }) => `${method} ${url.pathname}${url.search}`);
+}
+
+test("la sección Links de pago: después de Merchants, en el índice y con la referencia", () => {
+  assert.ok(
+    README.includes(
+      "\n- [Merchants](#merchants)\n- [Links de pago](#links-de-pago)\n- [Cuentas dedicadas](#cuentas-dedicadas)\n",
+    ),
+    "falta en el índice, entre Merchants y Cuentas dedicadas",
+  );
+  const start = README.indexOf("\n## Links de pago\n");
+  assert.ok(README.indexOf("\n## Merchants\n") < start, "va después de «Merchants»");
+  assert.ok(start < README.indexOf("\n## Cuentas dedicadas\n"), "va antes de «Cuentas dedicadas»");
+  const section = readmeSection("Links de pago");
+  for (const text of [
+    "https://raya.cash/api/payment-links",
+    // Los mismos del dashboard, con el nombre que tienen ahí.
+    "[Negocios › Links de pago](https://raya.cash/dashboard/checkout)",
+    // Solo en tu cuenta real: con una clave de prueba, 403.
+    "con una clave de prueba (`raya_sk_test_…`) responden 403 `SANDBOX_NOT_SUPPORTED`",
+    // Un catálogo no es un carrito.
+    "Con varios, el link es un catálogo: en cada pago se elige uno, con su cantidad. Para cobrar " +
+      "varias cosas juntas, mandá un ítem suelto con el total.",
+    // Qué cambia y qué no: un producto, en todos sus links; "" borra y null no viaja.
+    "**Un producto cambia en todos sus links,** también en los que ya compartiste",
+    "Los productos no se borran: se archivan",
+    'Con `""` borrás la `description` o la `image_url` de un producto y le sacás el tope de pagos ' +
+      'a un link (`max_payments: ""`); en `null` no cambian, porque no viajan.',
+    "`items`, `promotion`, `recurring` y `open_amount` no se cambian: creá otro link.",
+    // La imagen no está enseguida, si no sirve no avisamos y nunca es la URL que mandaste.
+    "la URL `https://` pública de un JPG o un PNG de hasta 5 MB, que la responda sin redirecciones",
+    "Hasta que termina, `product.image_url` es `null` (o la anterior)",
+    "Si no la pudimos usar no te avisamos: el producto queda sin imagen (o con la anterior).",
+    // title se puede ver al compartir el link; max_quantity tiene un rango y un valor por defecto.
+    "No pongas nada interno: puede verse en la vista previa al compartirlo.",
+    "**`max_quantity`** es cuántas unidades se pueden llevar en un pago: de 1 a 10 (por defecto, 10).",
+    // collect: los datos se ven en el dashboard, por privacidad.
+    `Los ves en Negocios › Links de pago, en el dashboard: ${COLLECT_PRIVACY}.`,
+    // after_payment con redirect es un botón, y volver no confirma el pago.
+    "un botón para volver a tu sitio",
+    "no confirma que pagó: entregá con `payment.succeeded`",
+    // Con max_payments en 1 pueden llegar dos pagos: el paso del pedido lo avisa.
+    "`max_payments: 1` (se agota con el primer pago)",
+    "**Te pueden pagar dos veces el mismo link,** también con `max_payments: 1`: por ejemplo, si " +
+      "alguien transfiere, cancela en la página y vuelve a pagar. Entregá cada pedido una sola " +
+      "vez: si llega otro `payment.succeeded` del mismo link con otro `id` de pago, reembolsá ese " +
+      "pago.",
+    "`sold_out` no quiere decir pagado",
+    "En una suscripción, las cuotas no cuentan.",
+    "Un link `sold_out` sigue `active`",
+    "siguen aunque elimines el link",
+    // La página es pública, y active no alcanza para que se pueda pagar.
+    "**La página del link es pública:** cualquiera que tenga la URL ve el nombre, la descripción y " +
+      "el precio, y los buscadores la pueden mostrar. No pongas datos personales de tu cliente.",
+    "salvo que esté `sold_out` o que tu negocio se quede sin nombre comercial aprobado. |",
+    // Uno que canceló quien iba a pagar puede terminar cobrado; los totales están en el link.
+    "canceló quien iba a pagar (`expired`; si lo canceló y su transferencia llega igual antes de " +
+      "`expires_at`, pasa a `succeeded`)",
+    "Los totales están en el link: `paid_count` y `paid_amount`, sin los reembolsados.",
+    // La metadata la arma la API, y quantity es un número.
+    "`quantity`, que llega como número (en TypeScript, leelo con `Number(payment.metadata.quantity)`)",
+    "su `external_reference` es `null`",
+    // Lo que hace falta y los errores.
+    '`code === "MERCHANT_NOT_CONFIGURED"` (cuál, en `error.data.missing`)',
+    '`code === "BUSINESS_NAME_REQUIRED"`',
+    '`code === "PRODUCT_NOT_FOUND"` o `code === "PAYMENT_LINK_NOT_FOUND"`',
+    '`code === "PRODUCT_ARCHIVED"` y el ítem en `error.data.field`',
+    "(también si volvés a activar un link o le cambiás la imagen a un producto)",
+    '`code === "LIMIT_EXCEEDED"`: `error.data.limit` dice cuál (`payment_links`, `products` o ' +
+      "`product_images`) y `error.data.max`, cuánto es",
+    "en `product` va el `id`, no el `Product` entero",
+    "`delete` no la acepta",
+    "existen desde la 1.8.0",
+    PAYMENT_LINKS_EXAMPLE,
+  ]) {
+    assert.ok(section.includes(text), text);
+  }
+  // Los 10 métodos, en la tabla y en orden, con su endpoint y lo que devuelven.
+  const rows = section.split("\n").filter((line) => line.startsWith("| `client."));
+  assert.deepEqual(
+    rows,
+    PAYMENT_LINKS_METHODS.map(
+      ([method, endpoint, result]) => `| \`client.${method}\` | \`${endpoint}\` | \`${result}\` |`,
+    ),
+  );
+  for (const [object, status] of [
+    ["Product", "active"],
+    ["Product", "archived"],
+    ["PaymentLink", "active"],
+    ["PaymentLink", "inactive"],
+  ]) {
+    assert.ok(section.includes(`| \`${object}\` | \`${status}\` |`), `${object} ${status}`);
+  }
+  // En el estilo global, update, delete y listPayments son estáticos (con el id) y de la instancia.
+  assert.ok(section.includes("`Product.create`, `retrieve`, `list` y `update`"));
+  assert.ok(
+    section.includes(
+      "`PaymentLink.create`, `retrieve`, `list`, `update`, `delete` y `listPayments`",
+    ),
+  );
+  assert.ok(
+    section.includes(
+      "`product.update(params)`, `link.update(params)`, `link.delete()` y " +
+        "`link.listPayments(params?)`",
+    ),
+  );
+});
+
+test("la sección Links de pago sigue el flujo en orden", () => {
+  // Producto → link → checkout_url → uno por pedido → payment.succeeded con metadata.payment_link →
+  // eliminar → volver a activar → sus pagos.
+  const section = readmeSection("Links de pago");
+  const flow = section.slice(section.indexOf("El flujo:"));
+  const positions = [
+    "products.create(",
+    "paymentLinks.create(",
+    "link.checkout_url",
+    "max_quantity: 1,",
+    "max_payments: 1,",
+    'event.type === "payment.succeeded"',
+    "payment.metadata;",
+    "paymentLinks.delete(",
+    'paymentLinks.update(link.id, { status: "active" })',
+    "paymentLinks.listPayments(",
+  ].map((step) => flow.indexOf(step));
+  assert.ok(
+    positions.every((position) => position >= 0),
+    String(positions),
+  );
+  assert.deepEqual(
+    positions,
+    [...positions].sort((a, b) => a - b),
+    "el flujo está desordenado",
+  );
+  // El link lleva el id del producto (no el objeto); el del pedido, un ítem suelto. Los tres
+  // create, con su idempotencyKey, y delete sin ella.
+  const blocks = jsBlocks(flow);
+  assert.match(blocks[1] ?? "", /items: \[\{ product: product\.id \}\]/);
+  assert.match(blocks[2] ?? "", /items: \[\{ name: "Pedido 1042", unit_price: "48500\.50",/);
+  for (const block of blocks.slice(0, 3)) assert.match(block, /\{ idempotencyKey: \w+\.\w+ \}/);
+  assert.ok((blocks[4] ?? "").includes("client.paymentLinks.delete(link.id);"));
+  // El webhook, después de verificar la firma; el id del pago, para no entregar dos veces.
+  assert.ok(flow.includes("con el webhook `payment.succeeded` (ver [Webhooks](#webhooks))"));
+  assert.ok(
+    blocks[3]?.startsWith(
+      "   // En tu endpoint de webhooks, después de verificar la firma (ver Webhooks).\n",
+    ),
+  );
+  assert.ok(
+    blocks[3]?.includes("Si el pedido ya tiene otro pago, no lo entregues: reembolsá este."),
+  );
+});
+
+test("la sección Links de pago: sus ejemplos corren de verdad, uno atrás del otro", async () => {
+  const blocks = jsBlocks(readmeSection("Links de pago"));
+  assert.equal(blocks.length, 6);
+  const api = new MockAPI();
+  api.add(201, PRODUCT);
+  api.add(201, PAYMENT_LINK);
+  api.add(201, PAYMENT_LINK_ORDER);
+  api.add(200, PAYMENT_LINK_INACTIVE);
+  api.add(200, PAYMENT_LINK);
+  api.add(200, linkPaymentPage(["pago-3", "pago-2"], "cursor-2"));
+  api.add(200, linkPaymentPage(["pago-1"], null));
+  // Lo que pone quien integra: sus claves guardadas, su pedido, el evento (que en su webhook ya
+  // pasó por constructEvent) y qué hace con cada pago.
+  const yours = [
+    'import { Event } from "rayacash";',
+    'const article = { productIdempotencyKey: "producto-1", linkIdempotencyKey: "link-1" };',
+    "export const saved = [];",
+    'const order = { linkIdempotencyKey: "pedido-1042", savePaymentLink: async (id) => saved.push(id) };',
+    `const event = Event.constructFrom(${JSON.stringify({
+      ...EVENT_PAYMENT_SUCCEEDED,
+      data: { object: LINK_PAYMENT },
+    })});`,
+    "export const fulfilled = [];",
+    "const fulfillLinkPayment = async (...values) => fulfilled.push(values);",
+  ];
+  const run = await runExample([...yours, ...blocks].join("\n"), api);
+  assert.equal(api.pending, 0);
+  assert.deepEqual(routes(api), [
+    "POST /v1/products",
+    "POST /v1/payment_links",
+    "POST /v1/payment_links",
+    `DELETE /v1/payment_links/${PAYMENT_LINK_ID}`,
+    `POST /v1/payment_links/${PAYMENT_LINK_ID}`,
+    `GET /v1/payment_links/${PAYMENT_LINK_ID}/payments?status=succeeded`,
+    `GET /v1/payment_links/${PAYMENT_LINK_ID}/payments?status=succeeded&cursor=cursor-2`,
+  ]);
+  assert.deepEqual(
+    api.requests.map(({ body }) => body),
+    [
+      '{"name":"Remera negra","unit_price":15000,' +
+        '"description":"Algod\\u00f3n peinado, talle \\u00fanico.",' +
+        '"image_url":"https://tienda.example.com/remera-negra.jpg"}',
+      `{"items":[{"product":"${PRODUCT_ID}"}]}`,
+      '{"items":[{"name":"Pedido 1042","unit_price":48500.5,' +
+        '"description":"3 remeras y env\\u00edo"}],"max_quantity":1,"max_payments":1,' +
+        '"collect":{"email":true,"phone":true,"address":true},' +
+        '"after_payment":{"type":"redirect","url":"https://tienda.example.com/pedidos/1042"}}',
+      undefined,
+      '{"status":"active"}',
+      undefined,
+      undefined,
+    ],
+  );
+  const keys = api.requests.map(({ headers }) => headers.get("idempotency-key"));
+  assert.deepEqual(keys.slice(0, 4), ["producto-1", "link-1", "pedido-1042", null]);
+  assert.match(keys[4] ?? "", /^[0-9a-f-]{36}$/); // la que generó el SDK
+  assert.deepEqual(keys.slice(5), [null, null]);
+  assert.deepEqual(run.lines, [
+    `${PRODUCT_ID} active`,
+    PAYMENT_LINK_CHECKOUT_URL,
+    "inactive 2026-12-24T12:00:00Z",
+    `active ${PAYMENT_LINK_CHECKOUT_URL}`,
+    "pago-3 15000 1",
+    "pago-2 15000 1",
+    "pago-1 15000 1",
+  ]);
+  assert.deepEqual(run.exports.saved, [PAYMENT_LINK_ORDER.id]);
+  assert.deepEqual(run.exports.fulfilled, [
+    [PAYMENT_LINK_ID, LINK_PAYMENT.id, PAYMENT_LINK_ITEM_ID, 1],
+  ]);
+});
+
+test("examples/links-de-pago.mjs corre de verdad: lista, crea, muestra, elimina y vuelve a activar", async () => {
+  const source = readFileSync(path.join(ROOT, PAYMENT_LINKS_EXAMPLE), "utf8");
+  // Sin argumentos: los links activos, página por página.
+  let api = new MockAPI();
+  api.add(200, paymentLinkPage(["plink_c", "plink_b"], "cursor-2"));
+  api.add(200, paymentLinkPage(["plink_a"], null));
+  let run = await runExample(source, api);
+  assert.deepEqual(routes(api), [
+    "GET /v1/payment_links?status=active&limit=100",
+    "GET /v1/payment_links?status=active&limit=100&cursor=cursor-2",
+  ]);
+  assert.deepEqual(
+    run.lines,
+    ["plink_c", "plink_b", "plink_a"].map(
+      (id) => `${id}  Remera negra  ${PAYMENT_LINK_CHECKOUT_URL}`,
+    ),
+  );
+  // Un producto y el link que lo vende: el precio va como texto y viaja como número.
+  api = new MockAPI();
+  api.add(201, PRODUCT);
+  api.add(201, PAYMENT_LINK);
+  run = await runExample(source, api, ["producto", "Remera negra", "15000"]);
+  assert.deepEqual(routes(api), ["POST /v1/products", "POST /v1/payment_links"]);
+  assert.deepEqual(
+    api.requests.map(({ body }) => body),
+    ['{"name":"Remera negra","unit_price":15000}', `{"items":[{"product":"${PRODUCT_ID}"}]}`],
+  );
+  const keys = api.requests.map(({ headers }) => headers.get("idempotency-key") ?? "");
+  for (const key of keys) assert.match(key, /^[0-9a-f-]{36}$/);
+  assert.notEqual(keys[0], keys[1]);
+  assert.deepEqual(run.lines, [
+    `Producto ${PRODUCT_ID}: Remera negra, $15000`,
+    `Compartí ${PAYMENT_LINK_CHECKOUT_URL} (${PAYMENT_LINK_ID})`,
+  ]);
+  // Uno por pedido: un ítem suelto, una unidad y max_payments en 1.
+  api = new MockAPI();
+  api.add(201, PAYMENT_LINK_ORDER);
+  run = await runExample(source, api, ["pedido", "Pedido 1042", "48500.50"]);
+  assert.deepEqual(routes(api), ["POST /v1/payment_links"]);
+  assert.equal(
+    api.last.body,
+    '{"items":[{"name":"Pedido 1042","unit_price":48500.5}],"max_quantity":1,"max_payments":1}',
+  );
+  assert.deepEqual(run.lines, [
+    `Compartí ${PAYMENT_LINK_ORDER.checkout_url} (${PAYMENT_LINK_ORDER.id}): se agota con el primer pago`,
+  ]);
+  // Uno que ya cobró, con sus pagos.
+  api = new MockAPI();
+  api.add(200, { ...PAYMENT_LINK, paid_count: 1, paid_amount: 15000 });
+  api.add(200, linkPaymentPage(["pago-1"], null));
+  run = await runExample(source, api, [PAYMENT_LINK_ID]);
+  assert.deepEqual(routes(api), [
+    `GET /v1/payment_links/${PAYMENT_LINK_ID}`,
+    `GET /v1/payment_links/${PAYMENT_LINK_ID}/payments?status=succeeded&limit=100`,
+  ]);
+  assert.deepEqual(run.lines, [
+    "Remera negra: active, 1 pagos por $15000",
+    "pago-1  $15000  2026-10-24T14:12:09Z",
+  ]);
+  // Eliminar va sin body ni Idempotency-Key; volver a activar, con status en active.
+  api = new MockAPI();
+  api.add(200, PAYMENT_LINK_INACTIVE);
+  run = await runExample(source, api, [PAYMENT_LINK_ID, "eliminar"]);
+  assert.deepEqual(routes(api), [`DELETE /v1/payment_links/${PAYMENT_LINK_ID}`]);
+  assert.equal(api.last.body, undefined);
+  assert.equal(api.last.headers.get("idempotency-key"), null);
+  assert.deepEqual(run.lines, [`${PAYMENT_LINK_ID}: inactive. Su página ya no acepta pagos.`]);
+  api = new MockAPI();
+  api.add(200, PAYMENT_LINK);
+  run = await runExample(source, api, [PAYMENT_LINK_ID, "activar"]);
+  assert.deepEqual(routes(api), [`POST /v1/payment_links/${PAYMENT_LINK_ID}`]);
+  assert.equal(api.last.body, '{"status":"active"}');
+  assert.deepEqual(run.lines, [`${PAYMENT_LINK_ID}: active, en ${PAYMENT_LINK_CHECKOUT_URL}`]);
+  assert.equal(run.exitCode, undefined);
+});
+
+test("examples/links-de-pago.mjs: los errores que se resuelven afuera del código y los argumentos de más", async () => {
+  const source = readFileSync(path.join(ROOT, PAYMENT_LINKS_EXAMPLE), "utf8");
+  const cases: Array<[string[], number, string, RegExp]> = [
+    [
+      ["pedido", "Pedido 1042", "48500.50"],
+      403,
+      "MERCHANT_NOT_CONFIGURED",
+      /configurar tu negocio/,
+    ],
+    [[PAYMENT_LINK_ID, "activar"], 403, "BUSINESS_NAME_REQUIRED", /un nombre comercial aprobado/],
+    [[PAYMENT_LINK_ID, "eliminar"], 404, "PAYMENT_LINK_NOT_FOUND", /No encontramos ese link/],
+  ];
+  for (const [args, status, code, message] of cases) {
+    const api = new MockAPI();
+    api.addError(status, code);
+    const run = await runExample(source, api, args);
+    assert.equal(api.requests.length, 1, code);
+    assert.equal(run.lines.length, 1, code);
+    assert.match(run.lines[0] ?? "", message, code);
+    assert.equal(run.exitCode, 1, code);
+  }
+  // Cualquier otro error sale como vino: no se esconde.
+  const api = new MockAPI();
+  api.addError(403, "SANDBOX_NOT_SUPPORTED");
+  const error = await rejection(runExample(source, api));
+  assert.equal(error.code, "SANDBOX_NOT_SUPPORTED");
+  // Sin saber qué hacer, dice qué pasar y no manda nada.
+  for (const args of [["producto", "Remera negra"], ["pedido"], ["plink_x", "borrar"], ["otra"]]) {
+    const unused = new MockAPI();
+    const run = await runExample(source, unused, args);
+    assert.equal(unused.requests.length, 0, args.join(" "));
+    assert.match(run.lines.join("\n"), /^Pasá «producto» o «pedido»/, args.join(" "));
+    assert.equal(run.exitCode, 1, args.join(" "));
+  }
+});
+
+/** Lo que hace un ejemplo de webhooks con payment.succeeded, sin la sangría. */
+function succeededBranch(source: string): string {
+  const branch = /^( *)if \(event\.type === "payment\.succeeded"\) \{\n([\s\S]*?)\n\1\}/m;
+  return (branch.exec(source)?.[2] ?? "").replace(/^ +/gm, "");
+}
+
+test("los ejemplos de webhooks: el pago de un link dice qué link pagaron; los demás, qué pedido", async (t) => {
+  const read = (name: string): string =>
+    readFileSync(path.join(ROOT, "examples", `webhook-${name}.mjs`), "utf8");
+  // El de Next.js corre de verdad (es una función), con los dos eventos firmados.
+  const { exports } = await runExample(read("nextjs"), new MockAPI());
+  const post = exports.POST as (request: Request) => Promise<Response>;
+  process.env.RAYA_WEBHOOK_SECRET = WEBHOOK_SECRET;
+  t.after(() => delete process.env.RAYA_WEBHOOK_SECRET);
+  const log = t.mock.method(console, "log", () => {});
+  for (const payment of [LINK_PAYMENT, PAYMENT_SUCCEEDED]) {
+    const body = JSON.stringify({ ...EVENT_PAYMENT_SUCCEEDED, data: { object: payment } });
+    const headers = { "Raya-Signature": WebhookSignature.generateHeader(body, WEBHOOK_SECRET) };
+    const url = "https://tienda.example.com/webhooks/raya";
+    assert.equal((await post(new Request(url, { method: "POST", body, headers }))).status, 200);
+  }
+  assert.deepEqual(
+    log.mock.calls.map((call) => call.arguments),
+    [
+      [`Pagaron el link ${PAYMENT_LINK_ID}: entregá su pedido.`],
+      [`Pagaron el pedido ${PAYMENT_SUCCEEDED.external_reference}: entregalo.`],
+    ],
+  );
+  // Los de Express y Fastify hacen lo mismo.
+  assert.match(succeededBranch(read("nextjs")), /metadata\.payment_link/);
+  for (const name of ["express", "fastify"]) {
+    assert.equal(succeededBranch(read(name)), succeededBranch(read("nextjs")), name);
+  }
+});
+
+test("los links de pago en «Antes de empezar», «Estilo global», «Monto abierto», «Idempotencia», «Paginación», «Webhooks» y «Sandbox»", () => {
+  // El punto nuevo va al final de «Antes de empezar» (el 13): los anteriores no cambian de número.
+  const before = readmeSection("Antes de empezar").split("\n");
+  const item = before.find((line) => line.includes("[links de pago](#links-de-pago)")) ?? "";
+  assert.match(item, /^13\. \*\*Para cobrar con \[links de pago\]\(#links-de-pago\):\*\*/);
+  for (const text of ["nombre comercial aprobado", "(punto 3)", "[sandbox](#sandbox)"]) {
+    assert.ok(item.includes(text), text);
+  }
+  assert.ok(README.includes("`Merchant`, `Product`, `PaymentLink`, `DedicatedAccount`"));
+  const global = readmeSection("Estilo global");
+  assert.ok(
+    global.includes(
+      "los productos (`Product.create/retrieve/list/update(…)` y `product.update()`), los links " +
+        "de pago (`PaymentLink.create/retrieve/list/update/delete/listPayments(…)`, " +
+        "`link.update()`, `link.delete()` y `link.listPayments()`)",
+    ),
+  );
+  assert.ok(
+    readmeSection("Monto abierto").includes("con `open_amount: true`, ver [Links de pago]"),
+  );
+  // Las cuatro escrituras llevan la clave, opcional; el DELETE, como los GET, ninguna.
+  const idempotency = readmeSection("Idempotencia");
+  assert.ok(
+    idempotency.includes(
+      "las de los productos y los links de pago (`products.create` y `update`, " +
+        "`paymentLinks.create` y `update`)",
+    ),
+  );
+  assert.ok(
+    idempotency.includes(
+      "Los GET y el DELETE (`paymentLinks.delete`) tampoco la llevan: repetirlos no cambia nada.",
+    ),
+  );
+  assert.ok(
+    readmeSection("Reintentos y timeouts").includes(
+      "(los GET y `paymentLinks.delete` no llevan una, pero se reintentan igual)",
+    ),
+  );
+  const pagination = readmeSection("Paginación");
+  for (const method of ["products.list", "paymentLinks.list", "paymentLinks.listPayments"]) {
+    assert.ok(pagination.includes(`\`${method}\``), method);
+  }
+  assert.ok(
+    readmeSection("Webhooks").includes(
+      "- El `Payment` de un [link de pago](#links-de-pago) trae en `metadata` qué link pagaron " +
+        "(`payment_link`), qué ítem (`item`) y cuántas unidades (`quantity`): los links no tienen " +
+        "eventos propios.",
+    ),
+  );
+  const notYet =
+    readmeSection("Sandbox")
+      .split("\n")
+      .find((line) => line.startsWith("- **Todavía no está disponible en el sandbox:**")) ?? "";
+  assert.ok(
+    notYet.includes("los productos y los links de pago (`products.*` y `paymentLinks.*`)"),
+    notYet,
+  );
+  // rawRequest también acepta DELETE.
+  assert.ok(
+    readmeSection("Configuración avanzada").includes(
+      "El método es `get`, `post` o `delete`; la query va en `params`, nunca en la ruta, y " +
+        "`body`, solo en un POST.",
+    ),
+  );
+});
+
+test("los 5 códigos de la 1.8.0 en «Errores», cada uno en su fila y en el orden del catálogo", () => {
+  const notFound = errorsRow("| `NotFoundError` (subclase de la anterior) | 404 | ");
+  assert.deepEqual(notFound.codes.slice(-3), [
+    "DEDICATED_ACCOUNT_NOT_FOUND",
+    "PRODUCT_NOT_FOUND",
+    "PAYMENT_LINK_NOT_FOUND",
+  ]);
+  assert.ok(notFound.whatToDo.includes("`error.param`"), notFound.whatToDo);
+  assert.ok(notFound.whatToDo.includes("(`items[0].product`)"), notFound.whatToDo);
+  const denied = errorsRow("| `PermissionDeniedError` | 403 | ");
+  assert.deepEqual(denied.codes.slice(-3), [
+    "TRANSFERS_NOT_ENABLED",
+    "BUSINESS_NAME_REQUIRED",
+    "CONNECTED_ACCOUNT_NAME_REQUIRED",
+  ]);
+  const conflict = errorsRow("| `ConflictError` | 409 | ");
+  assert.deepEqual(conflict.codes.slice(-2), ["MERCHANT_STATUS_CONFLICT", "PRODUCT_ARCHIVED"]);
+  assert.ok(
+    conflict.whatToDo.includes(
+      "`PRODUCT_ARCHIVED`: pusiste un producto archivado en un [link de pago](#links-de-pago) " +
+        "nuevo (en qué ítem, en `error.data.field`)",
+    ),
+    conflict.whatToDo,
+  );
+  // LIMIT_EXCEEDED ya existía: ahora también es el tope de los links, los productos y las imágenes.
+  const unprocessable = errorsRow("| `UnprocessableEntityError` | 422 | ");
+  assert.ok(unprocessable.codes.includes("LIMIT_EXCEEDED"));
+  for (const text of [
+    // No solo al crear: también al volver a activar un link o al cambiar una imagen.
+    "`LIMIT_EXCEEDED` en los productos y los [links de pago](#links-de-pago)",
+    "`payment_links`, `products` o `product_images`",
+    "`error.data.max`",
+  ]) {
+    assert.ok(unprocessable.whatToDo.includes(text), text);
+  }
+});
+
+test("el nombre comercial (BUSINESS_NAME_REQUIRED y CONNECTED_ACCOUNT_NAME_REQUIRED): de quién es y dónde se pide", () => {
+  // Para cobrar, el punto 3 de «Antes de empezar» dice los dos 403.
+  const item =
+    readmeSection("Antes de empezar")
+      .split("\n")
+      .find((line) => line.startsWith("3. **Para cobrar:**")) ?? "";
+  for (const text of [
+    "[Configuración › Negocio](https://raya.cash/dashboard/settings/business)",
+    "nombre comercial aprobado",
+    "el titular de tus CVUs de cobro, lo que ve quien te paga",
+    "`MERCHANT_NOT_CONFIGURED`",
+    "`BUSINESS_NAME_REQUIRED`",
+  ]) {
+    assert.ok(item.includes(text), text);
+  }
+  const { whatToDo } = errorsRow("| `PermissionDeniedError` | 403 | ");
+  for (const text of [
+    "`MERCHANT_NOT_CONFIGURED`: a tu negocio le faltan datos",
+    "(cuáles, en `error.data.missing`)",
+    "`BUSINESS_NAME_REQUIRED`: le falta solo el nombre comercial aprobado",
+    "`CONNECTED_ACCOUNT_NAME_REQUIRED`: a la que le falta el nombre comercial aprobado es a la " +
+      "cuenta conectada",
+    "reintentá con la misma `idempotencyKey`",
+  ]) {
+    assert.ok(whatToDo.includes(text), text);
+  }
+  // En Raya Connect lo configura la cuenta conectada, no quien integra.
+  const connect = readmeSection("Raya Connect");
+  const bullet =
+    connect.split("\n").find((line) => line.includes("CONNECTED_ACCOUNT_NAME_REQUIRED")) ?? "";
+  assert.ok(bullet.startsWith("- La cuenta conectada no necesita haber configurado su negocio"));
+  assert.ok(bullet.includes("pedile que lo configure en su cuenta de Raya"), bullet);
+  assert.ok(bullet.includes("`CONNECTED_ACCOUNT_NOT_CONFIGURED`"), bullet);
+});
+
+test("los links de pago: lo que pide collect se ve en el dashboard, y la sección con el nombre que tiene ahí", () => {
+  const read = (file: string): string => readFileSync(path.join(ROOT, file), "utf8");
+  const docs: [string, string][] = [
+    ["README.md › Links de pago", readmeSection("Links de pago")],
+    ["CHANGELOG.md › 1.8.0", changelogEntry("1.8.0")],
+    [PAYMENT_LINKS_EXAMPLE, read(PAYMENT_LINKS_EXAMPLE)],
+    ...PAYMENT_LINKS_SOURCES.map((file): [string, string] => [file, read(file)]),
+  ];
+  for (const [where, text] of docs) {
+    assert.ok(text.length > 500, where);
+    // Los docs públicos no nombran al titular legal de los CVU, su CUIT, los pools, los
+    // interruptores ni a quién procesa las transferencias, y no dicen que el banco hace algo.
+    assert.doesNotMatch(text, /PHILIDOR|30718257073|coinag|coelsa|\bpools?\b|interruptor/i, where);
+    assert.doesNotMatch(text, /piloto|se habilitan|cuenta por cuenta/i, where);
+    assert.doesNotMatch(text.replace(/su banco o billetera/g, ""), /banco/i, where);
+    // Sin los topes de requests: se ven en la respuesta (Retry-After), nunca en la doc.
+    assert.doesNotMatch(
+      text,
+      /\d+\s*(?:requests|escrituras)?\s*(?:por|\/)\s*(?:minuto|hora)/i,
+      where,
+    );
+    // En el menú del dashboard es «Negocios › Links de pago».
+    assert.doesNotMatch(text, /Checkout ›/, where);
+    // Ni con max_payments en 1 prometemos un solo pago: pueden llegar dos.
+    assert.doesNotMatch(text, /un solo pago|se paga una sola vez/i, where);
+  }
+  // La privacidad de collect, donde alguien la busca: el README, el CHANGELOG y los JSDoc (llegan
+  // a dist/*.d.ts) del parámetro y del campo.
+  for (const [where, text] of [
+    ["README.md", readmeSection("Links de pago")],
+    ["CHANGELOG.md", changelogEntry("1.8.0")],
+    ["src/paymentLink.ts", read(path.join("src", "paymentLink.ts"))],
+    ["src/paymentLinkService.ts", read(path.join("src", "paymentLinkService.ts"))],
+  ] as const) {
+    const flat = flatComments(text);
+    assert.ok(flat.includes(COLLECT_PRIVACY), where);
+    assert.ok(flat.includes("Negocios › Links de pago, en el dashboard"), where);
+  }
+  // El ejemplo avisa que crea un link de verdad.
+  assert.ok(flatComments(read(PAYMENT_LINKS_EXAMPLE)).includes("ATENCIÓN: usa tu cuenta real"));
+});
+
+test("los links de pago: los avisos del README que también van en los JSDoc (llegan a dist/*.d.ts)", () => {
+  for (const [file, text] of [
+    [
+      "paymentLinkService.ts",
+      "no pongas datos personales de tu cliente en `name` ni en `description`",
+    ],
+    [
+      "paymentLinkService.ts",
+      "cualquiera que tenga la URL ve el nombre, la descripción y el precio",
+    ],
+    ["paymentLinkService.ts", "llega igual antes de `expires_at`, pasa a `succeeded`"],
+    ["paymentLink.ts", "o que tu negocio se quede sin nombre comercial aprobado"],
+    ["productService.ts", "desde la próxima cuota, después de que les avisamos por email."],
+  ] as const) {
+    const source = flatComments(readFileSync(path.join(ROOT, "src", file), "utf8"));
+    assert.ok(source.includes(text), text);
+  }
+});
+
+test("el CHANGELOG: la 1.8.0, arriba de la 1.7.0, suma los links de pago", () => {
+  assert.deepEqual(changelogVersions().slice(0, 2), ["1.8.0", "1.7.0"]);
+  const entry = changelogEntry("1.8.0");
+  assert.ok(entry.startsWith("\n## 1.8.0\n\nLinks de pago: "), "el comienzo");
+  for (const [, endpoint] of PAYMENT_LINKS_METHODS) {
+    assert.ok(entry.includes(`\`${endpoint}\``), endpoint);
+  }
+  for (const text of [
+    'Con `update(paymentLinkId, { status: "active" })` lo volvés a activar, con la misma ' +
+      "`checkout_url`.",
+    'Un `""` viaja y borra el valor: la `description` y la `image_url` de un producto y el ' +
+      "`max_payments` de un link",
+    "Un `null` no viaja, como siempre: no cambia nada.",
+    "`Product.create/retrieve/list/update(…)`",
+    "`PaymentLink.create/retrieve/list/update/delete/listPayments(…)`",
+    "`product.update()`, `link.update()`, `link.delete()` y `link.listPayments()`",
+    "`Product` (`product`, 10 claves)",
+    "`PaymentLink` (`payment_link`, 19 claves)",
+    '`client.rawRequest("delete", "/v1/…")`',
+    "Va sin body y sin Idempotency-Key",
+    "«La API solo acepta GET, POST y DELETE.»",
+    "el catálogo pasa de 70 a 75",
+    "`PRODUCT_NOT_FOUND` y `PAYMENT_LINK_NOT_FOUND`",
+    "`PRODUCT_ARCHIVED`",
+    "`BUSINESS_NAME_REQUIRED`",
+    "`CONNECTED_ACCOUNT_NAME_REQUIRED`",
+    '`code === "SANDBOX_NOT_SUPPORTED"`',
+    "`DedicatedAccount` suma `expires_at` (`string | null`; ahora, 15 claves)",
+    "`DedicatedAccountClosedBy` suma `expired`",
+    "después de `expires_at` pueden pasar a otra cuenta tuya, así que una cuenta la identifican " +
+      "su `cvu` y su `created_at`",
+    "examples/links-de-pago.mjs",
+    "Sin cambios incompatibles: lo de la 1.7.0 sigue igual.",
+  ]) {
+    assert.ok(entry.includes(text), text);
+  }
+  assert.equal(Object.keys(PRODUCT).length, 10);
+  assert.equal(Object.keys(PAYMENT_LINK).length, 19);
+  // Los tipos nuevos, todos: los que exporta src/index.ts y no otros.
+  const index = readFileSync(path.join(ROOT, "src", "index.ts"), "utf8");
+  const exported = [...index.matchAll(/export type \{([^}]*)\} from "\.\/(\w+)\.ts";/g)]
+    .filter(([, , file = ""]) => /^(?:product|paymentLink)(?:Service)?$/.test(file))
+    .flatMap(([, names = ""]) => names.split(",").map((name) => name.trim()))
+    .filter((name) => name !== "");
+  assert.equal(exported.length, 19);
+  const line = entry.split("\n").find((text) => text.startsWith("- Tipos nuevos: ")) ?? "";
+  const listed = [...line.matchAll(/`(\w+)`/g)].map((match) => match[1] ?? "");
+  assert.deepEqual([...listed].sort(), [...exported].sort());
 });
 
 test("el README y los ejemplos: sin CDNs de terceros, el SDK de servidor viejo ni competidores", () => {

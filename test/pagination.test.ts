@@ -8,15 +8,23 @@ import {
   Invoice,
   ListObject,
   Merchant,
+  Payment,
+  PaymentLink,
+  Product,
   PspCustomer,
   PspTransfer,
   type Transfer,
 } from "../src/index.ts";
 import {
   invoicePage,
+  linkPaymentPage,
   merchantPage,
+  PAYMENT_LINK,
+  PAYMENT_LINK_ID,
   PSP_CUSTOMER_ID,
+  paymentLinkPage,
   payoutPage,
+  productPage,
   pspCustomerPage,
   pspTransferPage,
   transferPage,
@@ -486,4 +494,209 @@ test("Merchant.list (estilo global) también pagina", async () => {
     new Set(api.requests.map((request) => request.headers.get("authorization"))),
     new Set([`Bearer ${TEST_KEY}`]),
   );
+});
+
+// --- Links de pago ----------------------------------------------------------------------------
+
+const LINK_PAYMENTS_PATH = `/v1/payment_links/${PAYMENT_LINK_ID}/payments`;
+
+test("products.list pagina con los mismos filtros y las mismas opciones", async () => {
+  const api = new MockAPI();
+  api.add(200, productPage(["p1", "p2"], "k1"));
+  api.add(200, productPage(["p3", "p4"], "k2"));
+  api.add(200, productPage(["p5"], null));
+  const page = await api
+    .client()
+    .products.list({ status: "archived", limit: 2 }, { apiKey: OTHER_KEY });
+  const ids: string[] = [];
+  for await (const product of page.autoPagingIter()) {
+    assert.equal(product.constructor, Product);
+    ids.push(product.id);
+  }
+  assert.deepEqual(ids, ["p1", "p2", "p3", "p4", "p5"]);
+  assert.deepEqual(
+    api.requests.map((request) => request.url.pathname),
+    Array(3).fill("/v1/products"),
+  );
+  const filters = { status: "archived", limit: "2" };
+  assert.deepEqual(
+    api.requests.map((request) => Object.fromEntries(request.url.searchParams)),
+    [filters, { ...filters, cursor: "k1" }, { ...filters, cursor: "k2" }],
+  );
+  // Las opciones de la primera request también viajan en las siguientes.
+  assert.deepEqual(
+    new Set(api.requests.map((request) => request.headers.get("authorization"))),
+    new Set([`Bearer ${OTHER_KEY}`]),
+  );
+});
+
+test("paymentLinks.list pagina con los mismos filtros y las mismas opciones", async () => {
+  const api = new MockAPI();
+  api.add(200, paymentLinkPage(["l1", "l2"], "k1"));
+  api.add(200, paymentLinkPage(["l3", "l4"], "k2"));
+  api.add(200, paymentLinkPage(["l5"], null));
+  const page = await api
+    .client()
+    .paymentLinks.list({ status: "active", limit: 2 }, { apiKey: OTHER_KEY });
+  const ids: string[] = [];
+  for await (const link of page.autoPagingIter()) {
+    assert.equal(link.constructor, PaymentLink);
+    ids.push(link.id);
+  }
+  assert.deepEqual(ids, ["l1", "l2", "l3", "l4", "l5"]);
+  assert.equal(api.requests.length, 3); // al llegar al final no pide otra página
+  assert.deepEqual(
+    api.requests.map((request) => request.url.pathname),
+    Array(3).fill("/v1/payment_links"),
+  );
+  const filters = { status: "active", limit: "2" };
+  assert.deepEqual(
+    api.requests.map((request) => Object.fromEntries(request.url.searchParams)),
+    [filters, { ...filters, cursor: "k1" }, { ...filters, cursor: "k2" }],
+  );
+  assert.deepEqual(
+    new Set(api.requests.map((request) => request.headers.get("authorization"))),
+    new Set([`Bearer ${OTHER_KEY}`]),
+  );
+});
+
+test("paymentLinks.listPayments pagina los pagos de un link: la misma ruta, los mismos filtros y Payment", async () => {
+  const api = new MockAPI();
+  api.add(200, linkPaymentPage(["a", "b"], "k1"));
+  api.add(200, linkPaymentPage(["c", "d"], "k2"));
+  api.add(200, linkPaymentPage(["e"], null));
+  const page = await api
+    .client()
+    .paymentLinks.listPayments(
+      PAYMENT_LINK_ID,
+      { status: "succeeded", limit: 2 },
+      { apiKey: OTHER_KEY },
+    );
+  const ids: string[] = [];
+  for await (const payment of page.autoPagingIter()) {
+    assert.equal(payment.constructor, Payment);
+    assert.equal(payment.metadata.payment_link, PAYMENT_LINK_ID);
+    ids.push(payment.id);
+  }
+  assert.deepEqual(ids, ["a", "b", "c", "d", "e"]);
+  assert.deepEqual(
+    api.requests.map((request) => request.url.pathname),
+    Array(3).fill(LINK_PAYMENTS_PATH),
+  );
+  const filters = { status: "succeeded", limit: "2" };
+  assert.deepEqual(
+    api.requests.map((request) => Object.fromEntries(request.url.searchParams)),
+    [filters, { ...filters, cursor: "k1" }, { ...filters, cursor: "k2" }],
+  );
+  assert.deepEqual(
+    new Set(api.requests.map((request) => request.headers.get("authorization"))),
+    new Set([`Bearer ${OTHER_KEY}`]),
+  );
+});
+
+test("paymentLinks.list: se puede cortar el recorrido y nextPage en la última no pide nada", async () => {
+  const api = new MockAPI();
+  api.add(200, paymentLinkPage(["l1", "l2"], "k1"));
+  api.add(200, paymentLinkPage(["l3"], null));
+  const page = await api.client().paymentLinks.list();
+  const ids: string[] = [];
+  for await (const link of page.autoPagingIter()) {
+    ids.push(link.id);
+    if (ids.length === 1) break;
+  }
+  assert.deepEqual(ids, ["l1"]);
+  assert.equal(api.requests.length, 1);
+  const last = await page.nextPage();
+  assert.deepEqual(
+    [...last].map((link) => link.id),
+    ["l3"],
+  );
+  assert.equal(api.last.url.search, "?cursor=k1");
+  const empty = await last.nextPage();
+  assert.ok(empty instanceof ListObject);
+  assert.deepEqual([...empty], []);
+  assert.equal(api.requests.length, 2);
+});
+
+test("paymentLinks.listPayments: se puede cortar el recorrido y nextPage en la última no pide nada", async () => {
+  const api = new MockAPI();
+  api.add(200, linkPaymentPage(["a", "b"], "k1"));
+  api.add(200, linkPaymentPage(["c"], null));
+  const page = await api.client().paymentLinks.listPayments(PAYMENT_LINK_ID);
+  const ids: string[] = [];
+  for await (const payment of page.autoPagingIter()) {
+    ids.push(payment.id);
+    if (ids.length === 1) break;
+  }
+  assert.deepEqual(ids, ["a"]);
+  assert.equal(api.requests.length, 1);
+  const last = await page.nextPage();
+  assert.deepEqual(
+    [...last].map((payment) => payment.id),
+    ["c"],
+  );
+  assert.equal(api.last.url.pathname + api.last.url.search, `${LINK_PAYMENTS_PATH}?cursor=k1`);
+  assert.deepEqual([...(await last.nextPage())], []);
+  assert.equal(api.requests.length, 2);
+});
+
+test("Product.list, PaymentLink.list y PaymentLink.listPayments (estilo global) también paginan", async () => {
+  const api = new MockAPI();
+  config.apiKey = TEST_KEY;
+  config.fetch = api.fetch;
+  for (const [fixture, list, path, status] of [
+    [productPage, () => Product.list({ status: "active" }), "/v1/products", "active"],
+    [
+      paymentLinkPage,
+      () => PaymentLink.list({ status: "inactive" }),
+      "/v1/payment_links",
+      "inactive",
+    ],
+    [
+      linkPaymentPage,
+      () => PaymentLink.listPayments(PAYMENT_LINK_ID, { status: "refunded" }),
+      LINK_PAYMENTS_PATH,
+      "refunded",
+    ],
+  ] as const) {
+    const first = api.requests.length;
+    api.add(200, fixture(["x1"], "k1"));
+    api.add(200, fixture(["x2"], null));
+    const ids: string[] = [];
+    const page: ListObject<Product | PaymentLink | Payment> = await list();
+    for await (const item of page.autoPagingIter()) ids.push(item.id);
+    assert.deepEqual(ids, ["x1", "x2"]);
+    assert.deepEqual(
+      api.requests
+        .slice(first)
+        .map((request) => [request.url.pathname, Object.fromEntries(request.url.searchParams)]),
+      [
+        [path, { status }],
+        [path, { status, cursor: "k1" }],
+      ],
+    );
+  }
+  assert.deepEqual(
+    new Set(api.requests.map((request) => request.headers.get("authorization"))),
+    new Set([`Bearer ${TEST_KEY}`]),
+  );
+});
+
+test("link.listPayments() (la instancia) también pagina, con el cliente del que vino el link", async () => {
+  const api = new MockAPI();
+  api.add(200, PAYMENT_LINK);
+  const link = await api.client(OTHER_KEY).paymentLinks.retrieve(PAYMENT_LINK_ID);
+  api.add(200, linkPaymentPage(["a", "b"], "k1"));
+  api.add(200, linkPaymentPage(["c"], null));
+  const ids: string[] = [];
+  const page = await link.listPayments({ limit: 2 });
+  for await (const payment of page.autoPagingIter()) ids.push(payment.id);
+  assert.deepEqual(ids, ["a", "b", "c"]);
+  assert.deepEqual(
+    api.requests.slice(1).map((request) => request.url.pathname + request.url.search),
+    [`${LINK_PAYMENTS_PATH}?limit=2`, `${LINK_PAYMENTS_PATH}?limit=2&cursor=k1`],
+  );
+  for (const request of api.requests) {
+    assert.equal(request.headers.get("authorization"), `Bearer ${OTHER_KEY}`);
+  }
 });

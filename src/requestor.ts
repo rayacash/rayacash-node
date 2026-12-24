@@ -27,6 +27,8 @@ import { formatFixed, logDebug, logInfo } from "./util.ts";
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+// Los métodos de la API. Solo el POST lleva body e Idempotency-Key.
+const METHODS = new Set(["GET", "POST", "DELETE"]);
 // Como el response.text de httpx: lo que no es UTF-8 válido queda como U+FFFD y un BOM se queda
 // (así no es JSON, como en Python y PHP). Solo para los errores.
 const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -257,7 +259,7 @@ export class APIRequestor {
       throw new TypeError(`method tiene que ser un string, no ${typeName(method)}.`);
     }
     const verb = method.toUpperCase();
-    if (verb !== "GET" && verb !== "POST") throw new RangeError("La API solo acepta GET y POST.");
+    if (!METHODS.has(verb)) throw new RangeError("La API solo acepta GET, POST y DELETE.");
     if (typeof path !== "string" || !path.startsWith("/")) {
       throw new RangeError("La ruta tiene que empezar con /, como /v1/balance.");
     }
@@ -285,6 +287,7 @@ export class APIRequestor {
       if (verb === "GET") {
         throw new RangeError("Un GET no lleva body: mandá los filtros en la query.");
       }
+      if (verb === "DELETE") throw new RangeError("Un DELETE no lleva body.");
       if (!isPlainObject(parts.body)) {
         throw new TypeError(`El body tiene que ser un objeto, no ${typeName(parts.body)}.`);
       }
@@ -304,6 +307,7 @@ export class APIRequestor {
       }
       if (idempotencyKey !== null) headers["Idempotency-Key"] = idempotencyKey;
     } else if (opts.idempotencyKey !== undefined) {
+      // Un GET solo lee y un DELETE es idempotente: repetirlos no cambia nada.
       throw new RangeError("La Idempotency-Key solo va en los POST.");
     }
 
@@ -463,8 +467,8 @@ function connectionError(p: Prepared, cause: unknown): APIConnectionError {
     const detail = typeof code === "string" ? code : (cause as TypeError).message;
     message = `No pudimos conectarnos con la API de Raya (${detail}).`;
   }
-  // Solo si la request llevó una (oauth.token, el helper del sandbox y la conciliación no la
-  // llevan).
+  // Solo si la request llevó una (los GET, el DELETE, oauth.token, el helper del sandbox y la
+  // conciliación no la llevan).
   if (p.idempotencyKey !== null) {
     message += " Reintentá con la misma Idempotency-Key: nunca se ejecuta dos veces.";
   }

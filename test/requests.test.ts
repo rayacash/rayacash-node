@@ -11,7 +11,9 @@ import {
   config,
   IdempotencyError,
   InvalidRequestError,
+  NotFoundError,
   Payment,
+  PaymentLink,
   PermissionDeniedError,
   RateLimitError,
   type RayaClient,
@@ -27,6 +29,8 @@ import {
   OAUTH_CODE,
   OAUTH_TOKEN,
   PAYMENT_ID,
+  PAYMENT_LINK_ID,
+  PAYMENT_LINK_INACTIVE,
   PAYMENT_PENDING,
   PAYMENT_REFUNDED,
   REDIRECT_URI,
@@ -187,6 +191,114 @@ test("los errores de conexión de un GET no tienen idempotency key", async () =>
   assert.equal(error.idempotencyKey, null);
   assert.match(error.message, /ECONNREFUSED/);
   assert.doesNotMatch(error.message, /Idempotency-Key/);
+});
+
+// --- DELETE: idempotente, así que se reintenta como un GET ------------------------------------
+
+/** Ninguna request de un DELETE lleva body, Content-Type ni Idempotency-Key. */
+function assertPlainDeletes(api: MockAPI, count: number): void {
+  assert.equal(api.requests.length, count);
+  for (const request of api.requests) {
+    assert.equal(request.method, "DELETE");
+    assert.equal(request.url.href, `https://api.raya.cash/v1/payment_links/${PAYMENT_LINK_ID}`);
+    assert.equal(request.body, undefined);
+    assert.equal(request.headers.get("content-type"), null);
+    assert.equal(request.headers.get("idempotency-key"), null);
+  }
+}
+
+const DELETE_RETRIED: Array<[string, (api: MockAPI) => void, number]> = [
+  ["un corte de red", (api) => api.failWith(networkError("ECONNRESET")), 0.5],
+  ["el timeout del intento", (api) => api.failWith(timeoutError()), 0.5],
+  ["un 408", (api) => api.add(408, null, { text: "" }), 0.5],
+  [
+    "un 429",
+    (api) =>
+      api.addError(429, "RATE_LIMITED", undefined, null, { headers: { "Retry-After": "7" } }),
+    7,
+  ],
+  ["un 500", (api) => api.addError(500, "INTERNAL_ERROR"), 0.5],
+  [
+    "un 503 con Retry-After corto",
+    (api) =>
+      api.addError(503, "TEMPORARILY_UNAVAILABLE", undefined, null, {
+        headers: { "Retry-After": "5" },
+      }),
+    5,
+  ],
+];
+
+for (const [label, fail, expectedSleep] of DELETE_RETRIED) {
+  test(`un DELETE reintenta ${label}, siempre sin Idempotency-Key`, async () => {
+    const api = new MockAPI();
+    fail(api);
+    api.add(200, PAYMENT_LINK_INACTIVE);
+    const link = await api.client().paymentLinks.delete(PAYMENT_LINK_ID);
+    assert.equal(link.constructor, PaymentLink);
+    assert.equal(link.status, "inactive");
+    assert.equal(link.lastResponse?.idempotencyKey, null);
+    assertPlainDeletes(api, 2);
+    assert.deepEqual(state.sleeps, [expectedSleep]);
+  });
+}
+
+const DELETE_NOT_RETRIED: Array<[number, string, Record<string, string>, typeof APIError]> = [
+  [400, "PARAMETER_INVALID", {}, InvalidRequestError],
+  [403, "API_NOT_ENABLED", {}, PermissionDeniedError],
+  [404, "PAYMENT_LINK_NOT_FOUND", {}, NotFoundError],
+  [429, "RATE_LIMITED", { "Retry-After": "120" }, RateLimitError],
+  [503, "API_UNAVAILABLE", {}, APIError],
+];
+
+for (const [status, code, headers, ErrorType] of DELETE_NOT_RETRIED) {
+  test(`un DELETE no reintenta ${status} ${code} ${JSON.stringify(headers)}`, async () => {
+    const api = new MockAPI();
+    api.addError(status, code, undefined, null, { headers });
+    const error: RayaError = await rejection(api.client().paymentLinks.delete(PAYMENT_LINK_ID));
+    assert.ok(error instanceof ErrorType);
+    assert.equal(error.code, code);
+    assert.equal(error.idempotencyKey, null);
+    assertPlainDeletes(api, 1);
+    assert.deepEqual(state.sleeps, []);
+  });
+}
+
+test("un DELETE se rinde después de maxNetworkRetries, y su error no pide reintentar con la clave", async () => {
+  const api = new MockAPI();
+  for (let i = 0; i < 3; i += 1) api.failWith(networkError());
+  const error = await rejection(api.client().paymentLinks.delete(PAYMENT_LINK_ID));
+  assert.ok(error instanceof APIConnectionError);
+  assert.equal(error.code, "NETWORK_ERROR");
+  assert.equal(error.shouldRetry, true);
+  assert.equal(error.idempotencyKey, null);
+  assert.equal(error.message, "No pudimos conectarnos con la API de Raya (ECONNREFUSED).");
+  assertPlainDeletes(api, 3);
+  assert.deepEqual(state.sleeps, [0.5, 1]);
+
+  const once = new MockAPI();
+  once.addError(500, "INTERNAL_ERROR");
+  const failed = await rejection(
+    once.client().paymentLinks.delete(PAYMENT_LINK_ID, { maxNetworkRetries: 0 }),
+  );
+  assert.ok(failed instanceof APIError);
+  assertPlainDeletes(once, 1);
+});
+
+test("los logs de un DELETE: su método y su ruta, sin clave de idempotencia", async () => {
+  const api = new MockAPI();
+  const client = api.client();
+  logSettings.env = "debug";
+  api.addError(500, "INTERNAL_ERROR");
+  api.add(200, PAYMENT_LINK_INACTIVE);
+  const err = await captureStderr(() => client.paymentLinks.delete(PAYMENT_LINK_ID));
+  const path = `method=DELETE path=/v1/payment_links/${PAYMENT_LINK_ID}`;
+  assert.ok(err.includes(`message="Request a la API de Raya" ${path} attempt=1\n`));
+  assert.ok(err.includes(`message="Respuesta de la API de Raya" ${path} status=500`));
+  assert.ok(err.includes(`message="Reintentando la request" ${path} retry=1`));
+  assert.ok(err.includes(`message="Request a la API de Raya" ${path} attempt=2\n`));
+  assert.ok(err.includes(`message="Respuesta de la API de Raya" ${path} status=200`));
+  assert.ok(!err.includes("idempotency_key")); // sin query ni clave no hay detalle
+  assert.ok(!err.includes(TEST_KEY));
 });
 
 const TOKEN_PARAMS = {
